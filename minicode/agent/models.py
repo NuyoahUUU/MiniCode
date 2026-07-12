@@ -61,3 +61,4 @@ class AgentRun(BaseModel):
     session_id: str | None = None
     run_id: str | None = None
     status: str | None = None
+    checkpoint_degraded: bool = False

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import timezone
+from datetime import datetime, timezone
 
 import pytest
 
@@ -67,6 +67,13 @@ def test_checkpoint_codec_is_stable_round_trips_and_uses_utc(tmp_path):
     assert loaded == snapshot
     assert loaded.created_at.tzinfo == timezone.utc
     assert "pickle" not in first.lower()
+
+    naive = snapshot.model_copy(
+        update={"created_at": datetime(2026, 7, 13, 12, 0, 0)}
+    )
+    with pytest.raises(CheckpointDecodeError) as invalid_timezone:
+        codec.seal(naive)
+    assert invalid_timezone.value.code == "checkpoint_datetime_not_utc"
 
 
 def test_checkpoint_codec_rejects_tampering_unknown_schema_and_corrupt_json(tmp_path):

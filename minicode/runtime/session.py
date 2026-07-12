@@ -14,6 +14,7 @@ from minicode.llm.factory import create_llm
 from minicode.memory.extractor import MemoryExtractor
 from minicode.memory.store import MemoryStore, SQLiteStore
 from minicode.runtime.commands import SlashCommandRegistry
+from minicode.runtime.checkpoints import SQLiteCheckpointStore
 from minicode.runtime.config import ProjectConfig, ProjectConfigLoader
 from minicode.runtime.hooks import HookManager
 from minicode.runtime.models import RuntimeSessionState
@@ -58,6 +59,7 @@ class RuntimeSession:
     execution_sandbox: HardenedSubprocessSandbox
     approval_broker: ApprovalBroker
     execution_gateway: AuthorizedExecutionGateway
+    checkpoint_store: SQLiteCheckpointStore
 
     @classmethod
     def create(cls, workspace: Path) -> "RuntimeSession":
@@ -73,6 +75,10 @@ class RuntimeSession:
         )
         store = SQLiteStore(resolved_workspace, redactor=redactor)
         store.initialize()
+        checkpoint_store = SQLiteCheckpointStore(
+            store.db_path,
+            redactor=redactor,
+        )
         skill_registry = SkillRegistry(resolved_workspace)
         skills = skill_registry.list_skills()
         store.sync_skill_metadata(skills)
@@ -118,6 +124,7 @@ class RuntimeSession:
             execution_sandbox=execution_sandbox,
             approval_broker=approval_broker,
             execution_gateway=execution_gateway,
+            checkpoint_store=checkpoint_store,
         )
 
     def state(self) -> RuntimeSessionState:

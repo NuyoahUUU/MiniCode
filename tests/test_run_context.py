@@ -113,3 +113,16 @@ def test_run_context_checkpoint_sequence_and_revision_are_monotonic(tmp_path):
     assert context.increment_checkpoint_sequence() == 2
     assert context.checkpoint_sequence == 2
     assert context.revision > starting_revision
+
+
+def test_run_context_rejects_success_status_mismatch(tmp_path):
+    context = _context(tmp_path)
+
+    with pytest.raises(ValueError, match="success must match"):
+        context.terminate(
+            success=True,
+            status=RunStatus.FAILED,
+            reason_code="inconsistent",
+            sanitized_reason="inconsistent",
+            final_answer_present=False,
+        )

@@ -4,7 +4,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -90,6 +90,32 @@ class RecoveryClassification(BaseModel):
 
     state: RecoveryState
     retry_allowed: bool
+
+
+class ToolCallLifecycleSink(Protocol):
+    def ready(
+        self,
+        tool_call_id: str,
+        *,
+        risk_classification: str | None,
+        is_executable: bool,
+        degraded: bool,
+        effective_isolation: str | None,
+        approval_had_grant: bool,
+        execution_had_permit: bool,
+        approval_source: str | None,
+    ) -> None: ...
+
+    def started(self, tool_call_id: str) -> None: ...
+
+    def rejected(
+        self,
+        tool_call_id: str,
+        *,
+        error_code: str,
+        sanitized_error_summary: str,
+        risk_classification: str | None = None,
+    ) -> None: ...
 
 
 class ToolCallLedger:

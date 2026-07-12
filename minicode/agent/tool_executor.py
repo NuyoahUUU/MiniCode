@@ -26,6 +26,7 @@ from minicode.security.risk import assessment_to_result_content
 from minicode.tools.registry import ToolRegistry
 from minicode.trace.logger import JSONLTraceLogger
 from minicode.skills.models import SkillDefinition
+from minicode.runtime.tool_ledger import ToolCallLifecycleSink
 
 
 EventEmitter = Callable[..., None]
@@ -76,6 +77,7 @@ class ToolExecutor:
     approval_broker: ApprovalBroker | None = None
     execution_gateway: AuthorizedExecutionGateway | None = None
     redactor: Redactor = field(default_factory=Redactor)
+    lifecycle: ToolCallLifecycleSink | None = None
 
     def __post_init__(self) -> None:
         gateway = self.execution_gateway or self.registry.execution_gateway
@@ -188,6 +190,11 @@ class ToolExecutor:
         )
         hard_denial = not decision.allowed and not decision.approval_required
         if hard_denial:
+            self._reject_lifecycle(
+                request,
+                error_code="collaboration_denied",
+                summary=decision.reason,
+            )
             return ToolExecutionOutcome(
                 result=ToolResult(
                     name=call.name,
@@ -235,6 +242,12 @@ class ToolExecutor:
                     grant,
                     outcome="permission_denied",
                 )
+            self._reject_lifecycle(
+                request,
+                error_code="permission_denied",
+                summary=assessment.reason,
+                risk_classification=assessment.risk_level.value,
+            )
             return ToolExecutionOutcome(
                 result=ToolResult(
                     name=call.name,
@@ -257,6 +270,12 @@ class ToolExecutor:
 
         execution_permit: ExecutionPermit | None = None
         if assessment.approval_required and grant is None:
+            self._reject_lifecycle(
+                request,
+                error_code="approval_grant_missing",
+                summary="Call-bound approval grant was not issued.",
+                risk_classification=assessment.risk_level.value,
+            )
             return ToolExecutionOutcome(
                 result=ToolResult(
                     name=call.name,
@@ -294,6 +313,12 @@ class ToolExecutor:
                     request,
                     grant,
                     outcome=verification.reason,
+                )
+                self._reject_lifecycle(
+                    request,
+                    error_code=verification.reason,
+                    summary=verification.reason,
+                    risk_classification=assessment.risk_level.value,
                 )
                 return ToolExecutionOutcome(
                     result=ToolResult(
@@ -363,6 +388,20 @@ class ToolExecutor:
                 expires_at=execution_permit.expires_at.isoformat(),
             )
 
+        if self.lifecycle is not None:
+            self.lifecycle.ready(
+                request.tool_call_id,
+                risk_classification=assessment.risk_level.value,
+                is_executable=is_executable,
+                degraded=plan.degraded,
+                effective_isolation=plan.effective_policy.isolation.value,
+                approval_had_grant=grant is not None,
+                execution_had_permit=execution_permit is not None,
+                approval_source=(
+                    grant.approval_origin if grant is not None else None
+                ),
+            )
+
         hook_payload = {
             "run_id": request.run_id,
             "step": request.step_index,
@@ -375,17 +414,31 @@ class ToolExecutor:
             tool_name=call.name,
             arguments_summary=self._arguments_summary(call),
         )
-        result = self.registry.execute(
-            call,
-            workspace=self.workspace,
-            policy=self.policy,
-            approved=approved,
-            active_skill=request.active_skill,
-            execution_permit=execution_permit,
-            session_id=request.session_id,
-            run_id=request.run_id,
-            tool_call_id=request.tool_call_id,
-        )
+        if self.lifecycle is not None:
+            self.lifecycle.started(request.tool_call_id)
+        try:
+            result = self.registry.execute(
+                call,
+                workspace=self.workspace,
+                policy=self.policy,
+                approved=approved,
+                active_skill=request.active_skill,
+                execution_permit=execution_permit,
+                session_id=request.session_id,
+                run_id=request.run_id,
+                tool_call_id=request.tool_call_id,
+            )
+        except Exception as exc:
+            safe_error = self.redactor.redact_text(
+                f"{type(exc).__name__}: {exc}"
+            ).sanitized
+            result = ToolResult(
+                name=call.name,
+                ok=False,
+                content=str(safe_error),
+                error=str(safe_error),
+                data={"error_code": "tool_exception"},
+            )
         if execution_permit is not None:
             permit_status = broker.execution_permit_status(
                 execution_permit.permit_id
@@ -537,3 +590,19 @@ class ToolExecutor:
         else:
             summary = f"path={str(call.arguments.get('path', '.'))[:240]!r}"
         return str(self.redactor.redact_text(summary).sanitized)
+
+    def _reject_lifecycle(
+        self,
+        request: ToolExecutionRequest,
+        *,
+        error_code: str,
+        summary: str,
+        risk_classification: str | None = None,
+    ) -> None:
+        if self.lifecycle is not None:
+            self.lifecycle.rejected(
+                request.tool_call_id,
+                error_code=error_code,
+                sanitized_error_summary=summary,
+                risk_classification=risk_classification,
+            )

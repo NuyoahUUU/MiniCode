@@ -5,7 +5,7 @@ import json
 import os
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
@@ -169,6 +169,7 @@ class CheckpointCodec:
         return self.seal(snapshot)
 
     def seal(self, snapshot: CheckpointSnapshot) -> CheckpointSnapshot:
+        _ensure_utc_datetimes(snapshot.model_dump(mode="python"))
         payload = snapshot.model_dump(mode="json", exclude={"payload_hash"})
         return snapshot.model_copy(update={"payload_hash": _payload_hash(payload)})
 
@@ -428,8 +429,8 @@ class CheckpointService:
                         "sequence_attempt": sequence,
                         "run_id": context.state.run_id,
                         "tool_call_id": (
-                            context.current_step.step_id
-                            if context.current_step is not None
+                            context.tool_calls.records[-1].tool_call_id
+                            if context.tool_calls.records
                             else None
                         ),
                         "affects_run_status": False,
@@ -459,3 +460,20 @@ def _sha256_text(value: str) -> str:
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _ensure_utc_datetimes(value: Any) -> None:
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() != timedelta(0):
+            raise CheckpointDecodeError(
+                "checkpoint_datetime_not_utc",
+                "Checkpoint datetimes must be timezone-aware UTC values.",
+            )
+        return
+    if isinstance(value, dict):
+        for item in value.values():
+            _ensure_utc_datetimes(item)
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _ensure_utc_datetimes(item)

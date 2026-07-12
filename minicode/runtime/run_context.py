@@ -319,6 +319,8 @@ class RunContext:
             raise ValueError("Run is already terminal.")
         if status not in TERMINAL_STATUSES:
             raise ValueError("Termination status must be terminal.")
+        if success is not (status is RunStatus.SUCCEEDED):
+            raise ValueError("Termination success must match the terminal status.")
         if status is RunStatus.SUCCEEDED:
             self.state.succeed()
         elif status is RunStatus.CANCELLED:

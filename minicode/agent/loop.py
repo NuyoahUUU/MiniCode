@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from minicode.agent.events import (
@@ -29,7 +30,16 @@ from minicode.memory.extractor import MemoryExtractor
 from minicode.memory.store import MemoryStore, SQLiteStore
 from minicode.repair.pytest_analyzer import PytestFailureAnalyzer
 from minicode.runtime.permissions import PermissionBroker
+from minicode.runtime.checkpoints import (
+    CheckpointBoundary,
+    CheckpointService,
+)
+from minicode.runtime.run_context import RunArtifactRef, RunContext
 from minicode.runtime.session import RuntimeSession
+from minicode.runtime.tool_lifecycle import RunToolCallLifecycle
+from minicode.runtime.tool_ledger import SideEffectClass, ToolCallStatus
+from minicode.security.approval import canonical_arguments_hash
+from minicode.security.models import PermissionLevel
 from minicode.security.policy import SecurityPolicy
 from minicode.security.risk import assessment_to_result_content
 from minicode.skills.discovery import ProgressiveSkillDiscovery
@@ -65,6 +75,7 @@ class Agent:
     memory_extractor: MemoryExtractor
     collaboration_coordinator: CollaborationCoordinator
     permission_broker: PermissionBroker
+    last_run_context: RunContext | None = None
 
     @classmethod
     def create(
@@ -137,6 +148,27 @@ class Agent:
             run_id=run_id,
         )
         run_state.start()
+        run_context = RunContext.create(
+            state=run_state,
+            task=task,
+            workspace=self.workspace,
+            max_steps=self.max_steps,
+        )
+        self.last_run_context = run_context
+        checkpoint_service = CheckpointService(
+            store=self.session.checkpoint_store,
+            trace=self.trace,
+            redactor=self.session.redactor,
+        )
+        tool_lifecycle = RunToolCallLifecycle(
+            context=run_context,
+            checkpoints=checkpoint_service,
+            redactor=self.session.redactor,
+        )
+        checkpoint_service.checkpoint(
+            run_context,
+            CheckpointBoundary.RUN_STARTED,
+        )
         written_memories: list[dict[str, object]] = []
         try:
             if manual_error is not None:
@@ -182,15 +214,21 @@ class Agent:
                 str(spec["name"]) for spec in all_tool_specs
             }
 
-            def activate_route(result):
+            def activate_route(
+                result,
+                *,
+                selected_at_step: int,
+                selection_source: str | None = None,
+            ):
+                if result.selected_skill is not None:
+                    run_context.activate_skill(
+                        result.selected_skill,
+                        selection_source=selection_source or result.route_source,
+                        selected_at_step=selected_at_step,
+                    )
                 selected = (
-                    result.selected_skill.name
-                    if result.selected_skill is not None
-                    else None
-                )
-                active = (
-                    result.selected_skill.model_dump()
-                    if result.selected_skill is not None
+                    run_context.active_skill.name
+                    if run_context.active_skill is not None
                     else None
                 )
                 candidates = [
@@ -228,9 +266,6 @@ class Agent:
                 ]
                 return {
                     "skill_catalog": result.skill_catalog,
-                    "selected_skill": selected,
-                    "active_skill": active,
-                    "active_skill_definition": result.selected_skill,
                     "candidate_skills": candidates,
                     "declared_skill_tools": declared,
                     "authorized_skill_tools": authorized,
@@ -240,11 +275,8 @@ class Agent:
                     "retrieved_memories": memories,
                 }
 
-            activation = activate_route(route_result)
+            activation = activate_route(route_result, selected_at_step=0)
             skill_catalog = activation["skill_catalog"]
-            selected_skill = activation["selected_skill"]
-            active_skill = activation["active_skill"]
-            active_skill_definition = activation["active_skill_definition"]
             candidate_skills = activation["candidate_skills"]
             declared_skill_tools = activation["declared_skill_tools"]
             authorized_skill_tools = activation["authorized_skill_tools"]
@@ -252,7 +284,19 @@ class Agent:
             collaboration_plan = activation["collaboration_plan"]
             collaboration_payload = activation["collaboration_payload"]
             retrieved_memories = activation["retrieved_memories"]
-            steps: list[AgentStep] = []
+            if run_context.active_skill is not None:
+                checkpoint_service.checkpoint(
+                    run_context,
+                    CheckpointBoundary.SKILL_ACTIVATED,
+                )
+
+            def active_skill_name() -> str | None:
+                return (
+                    run_context.active_skill.name
+                    if run_context.active_skill is not None
+                    else None
+                )
+
             permission_events: list[dict[str, object]] = []
             final_answer: str | None = None
             failure_reason: str | None = None
@@ -261,7 +305,6 @@ class Agent:
             collaboration_denied = False
             permission_denied = False
             reroute_attempts = 0
-            attempted_skills = {selected_skill} if selected_skill is not None else set()
             initial_visible_names = (
                 self.collaboration_coordinator.visible_tool_names(
                     collaboration_plan,
@@ -296,7 +339,7 @@ class Agent:
                     "model_call_id": route_result.router_model_call_id,
                     "model_role": ModelRole.ROUTER.value,
                     "route_source": route_result.route_source,
-                    "selected_skill": selected_skill,
+                    "selected_skill": active_skill_name(),
                     "fallback_reason": route_result.fallback_reason,
                     "catalog": skill_catalog,
                 },
@@ -305,7 +348,7 @@ class Agent:
                 "skill_tool_authorization",
                 {
                     "run_id": run_id,
-                    "selected_skill": selected_skill,
+                    "selected_skill": active_skill_name(),
                     "declared_tools": declared_skill_tools,
                     "authorized_tools": authorized_skill_tools,
                     "unavailable_tools": unavailable_skill_tools,
@@ -329,7 +372,7 @@ class Agent:
                 "skill_selected",
                 {
                     "run_id": run_id,
-                    "selected_skill": selected_skill,
+                    "selected_skill": active_skill_name(),
                     "skill_score": route_result.skill_score,
                     "route_source": route_result.route_source,
                     "fallback_reason": route_result.fallback_reason,
@@ -345,7 +388,7 @@ class Agent:
                     "workspace": str(self.workspace),
                     "available_tools": initial_callable_tools,
                     "tool_catalog": all_tool_specs,
-                    "selected_skill": selected_skill,
+                    "selected_skill": active_skill_name(),
                     "skill_score": route_result.skill_score,
                     "route_source": route_result.route_source,
                     "candidate_skills": candidate_skills,
@@ -353,7 +396,17 @@ class Agent:
             )
         except KeyboardInterrupt:
             if run_state.status is RunStatus.RUNNING:
-                run_state.cancel("keyboard_interrupt")
+                run_context.terminate(
+                    success=False,
+                    status=RunStatus.CANCELLED,
+                    reason_code="keyboard_interrupt",
+                    sanitized_reason="Run cancelled by keyboard interrupt.",
+                    final_answer_present=False,
+                )
+                checkpoint_service.checkpoint(
+                    run_context,
+                    CheckpointBoundary.RUN_CANCELLED,
+                )
             self._record_cancelled_run(
                 run_id=run_id,
                 written_memories=written_memories,
@@ -362,7 +415,22 @@ class Agent:
             raise
         except Exception as exc:
             if run_state.status is RunStatus.RUNNING:
-                run_state.fail(f"{type(exc).__name__}: {exc}")
+                safe_error = str(
+                    self.session.redactor.redact_text(
+                        f"{type(exc).__name__}: {exc}"
+                    ).sanitized
+                )
+                run_context.terminate(
+                    success=False,
+                    status=RunStatus.FAILED,
+                    reason_code="agent_exception",
+                    sanitized_reason=safe_error,
+                    final_answer_present=False,
+                )
+                checkpoint_service.checkpoint(
+                    run_context,
+                    CheckpointBoundary.RUN_FAILED,
+                )
             self._record_failed_run(
                 run_id=run_id,
                 written_memories=written_memories,
@@ -372,7 +440,7 @@ class Agent:
 
         try:
             for index in range(1, self.max_steps + 1):
-                step_identity = run_state.begin_step(index)
+                step_identity = run_context.begin_step(index)
                 visible_names = self.collaboration_coordinator.visible_tool_names(
                     collaboration_plan,
                     collaboration_stage_index,
@@ -394,15 +462,19 @@ class Agent:
                     ),
                     tool_specs=callable_tools,
                     output_reserve_tokens=self.session.llm_settings.max_tokens,
-                    active_skill=active_skill,
+                    active_skill=(
+                        run_context.active_skill.to_context_dict()
+                        if run_context.active_skill is not None
+                        else None
+                    ),
                     messages=conversation_history or [],
                     memories=retrieved_memories,
                     observations=[
                         step.tool_result.content
-                        for step in steps
+                        for step in run_context.steps
                         if step.tool_result is not None
                     ],
-                    steps=steps,
+                    steps=list(run_context.steps),
                     approved=approved,
                     collaboration_plan=collaboration_payload,
                     skill_catalog=skill_catalog,
@@ -434,6 +506,14 @@ class Agent:
                     bool(item.provenance.get("budget_truncated"))
                     for item in resolved_context.sections
                 )
+                run_context.set_context_state_summary(
+                    {
+                        "included_step_indexes": included_step_indexes,
+                        "dropped_step_indexes": dropped_step_indexes,
+                        "truncated": context_truncated,
+                        "context_tokens": resolved_context.usage.total_tokens,
+                    }
+                )
                 self.trace.record(
                     "context_built",
                     {
@@ -455,12 +535,12 @@ class Agent:
                 if on_event is None:
                     response = model.next_model_response(
                         model_request,
-                        steps,
+                        list(run_context.steps),
                     )
                 else:
                     response = model.next_model_response(
                         model_request,
-                        steps,
+                        list(run_context.steps),
                         on_text_delta=lambda delta: emit(
                             "text_delta",
                             text=delta,
@@ -478,12 +558,39 @@ class Agent:
                     response_metadata["model"] = llm_model
                 if response_metadata:
                     response = response.model_copy(update=response_metadata)
+                tool_call_id: str | None = None
                 if response.tool_call is not None:
+                    tool_call_id = run_state.new_tool_call_id(
+                        step_id=step_identity.step_id,
+                        parent_call_id=step_identity.model_call_id,
+                    )
                     try:
                         normalized_call = self.registry.normalize_call(
                             response.tool_call
                         )
                     except ToolCallValidationError as exc:
+                        tool_lifecycle.proposed(
+                            tool_call_id=tool_call_id,
+                            step_id=step_identity.step_id,
+                            parent_model_call_id=step_identity.model_call_id,
+                            tool_name=response.tool_call.name,
+                            normalized_arguments_hash=canonical_arguments_hash(
+                                response.tool_call.arguments
+                            ),
+                            sanitized_arguments_summary=str(
+                                self.session.redactor.redact_text(
+                                    self._safe_arguments_summary(response.tool_call)
+                                ).sanitized
+                            ),
+                            permission_classification=PermissionLevel.DANGEROUS.value,
+                            side_effect_class=SideEffectClass.OTHER_EFFECT,
+                        )
+                        tool_lifecycle.rejected(
+                            tool_call_id,
+                            error_code="strict_schema_validation_failed",
+                            sanitized_error_summary=str(exc),
+                            risk_classification=PermissionLevel.DANGEROUS.value,
+                        )
                         failure_reason = "invalid_tool_call"
                         final_answer = str(exc)
                         self.trace.record(
@@ -498,6 +605,26 @@ class Agent:
                         break
                     response = response.model_copy(
                         update={"tool_call": normalized_call}
+                    )
+                    tool = self.registry.get(normalized_call.name)
+                    tool_lifecycle.proposed(
+                        tool_call_id=tool_call_id,
+                        step_id=step_identity.step_id,
+                        parent_model_call_id=step_identity.model_call_id,
+                        tool_name=normalized_call.name,
+                        normalized_arguments_hash=canonical_arguments_hash(
+                            normalized_call.arguments
+                        ),
+                        sanitized_arguments_summary=str(
+                            self.session.redactor.redact_text(
+                                self._safe_arguments_summary(normalized_call)
+                            ).sanitized
+                        ),
+                        permission_classification=tool.metadata.permission_level.value,
+                        side_effect_class=self._side_effect_class(
+                            tool.metadata.permission_level,
+                            is_executable=tool.is_executable,
+                        ),
                     )
                 self.trace.record(
                     "llm_response",
@@ -514,13 +641,13 @@ class Agent:
                     break
 
                 if response.tool_call is None:
-                    final_answer = self.context_builder.summarize(task, steps)
+                    final_answer = self.context_builder.summarize(
+                        task,
+                        list(run_context.steps),
+                    )
                     break
 
-                tool_call_id = run_state.new_tool_call_id(
-                    step_id=step_identity.step_id,
-                    parent_call_id=step_identity.model_call_id,
-                )
+                assert tool_call_id is not None
                 self.trace.record(
                     "tool_call",
                     {
@@ -545,7 +672,7 @@ class Agent:
                     collaboration_stage_index=collaboration_stage_index,
                     approved=approved,
                     approval_callback=approval_callback,
-                    active_skill=active_skill_definition,
+                    active_skill=run_context.active_skill_definition,
                 )
                 tool_executor = ToolExecutor(
                     registry=self.registry,
@@ -559,6 +686,7 @@ class Agent:
                     approval_broker=self.session.approval_broker,
                     execution_gateway=self.session.execution_gateway,
                     redactor=self.session.redactor,
+                    lifecycle=tool_lifecycle,
                 )
                 execution = tool_executor.execute(tool_execution_request)
                 result = execution.result
@@ -594,7 +722,32 @@ class Agent:
                     tool_call=response.tool_call,
                     tool_result=result,
                 )
-                steps.append(step)
+                run_context.append_step(step)
+                if result.raw_output_artifact_id is not None:
+                    artifact = self.artifact_store.get(
+                        result.raw_output_artifact_id
+                    )
+                    run_context.add_artifact_ref(
+                        RunArtifactRef(
+                            artifact_id=artifact.id,
+                            tool_call_id=tool_call_id,
+                            artifact_type=artifact.type,
+                            sanitized_summary=artifact.summary,
+                            content_hash=str(
+                                artifact.metadata.get(
+                                    "raw_content_fingerprint",
+                                    result.data.get(
+                                        "raw_content_fingerprint",
+                                        "",
+                                    ),
+                                )
+                            ),
+                            created_at=datetime.fromisoformat(
+                                artifact.created_at
+                            ),
+                        )
+                    )
+                tool_lifecycle.completed(tool_call_id, result)
                 self.trace.record(
                     "tool_result",
                     {
@@ -621,7 +774,7 @@ class Agent:
                     tool_executor.after_tool(tool_execution_request, result)
 
                 progress_signal = PlannerState(
-                    steps
+                    list(run_context.steps)
                 ).unchanged_read_only_observation(
                     registry=self.registry,
                     workspace=self.workspace,
@@ -630,7 +783,7 @@ class Agent:
                     reroute_decision = SkillReroutePolicy().decide(
                         SkillRerouteFacts(
                             trigger="no_progress_unchanged_observation",
-                            current_skill=selected_skill,
+                            current_skill=active_skill_name(),
                             reroute_attempts=reroute_attempts,
                             steps_remaining=self.max_steps - index,
                             collaboration_denied=collaboration_denied,
@@ -644,10 +797,12 @@ class Agent:
                             {
                                 "step": index,
                                 "step_id": step_identity.step_id,
-                                "previous_skill": selected_skill,
+                                "previous_skill": active_skill_name(),
                                 "trigger": "no_progress_unchanged_observation",
                                 "reason": reroute_decision.reason,
-                                "excluded_skills": sorted(attempted_skills),
+                                "excluded_skills": list(
+                                    run_context.attempted_skills
+                                ),
                             },
                         )
                         latest_observation = (
@@ -662,7 +817,7 @@ class Agent:
                         reroute_result = skill_discovery.discover(
                             reroute_task,
                             self.llm,
-                            excluded_skills=set(attempted_skills),
+                            excluded_skills=set(run_context.attempted_skills),
                             model_call_id_factory=run_state.new_model_call_id,
                         )
                         rerouted_skill = (
@@ -672,17 +827,16 @@ class Agent:
                         )
                         if (
                             rerouted_skill is not None
-                            and rerouted_skill not in attempted_skills
+                            and rerouted_skill not in run_context.attempted_skills
                         ):
-                            previous_skill = selected_skill
+                            previous_skill = active_skill_name()
                             route_result = reroute_result
-                            activation = activate_route(route_result)
+                            activation = activate_route(
+                                route_result,
+                                selected_at_step=index,
+                                selection_source="reroute",
+                            )
                             skill_catalog = activation["skill_catalog"]
-                            selected_skill = activation["selected_skill"]
-                            active_skill = activation["active_skill"]
-                            active_skill_definition = activation[
-                                "active_skill_definition"
-                            ]
                             candidate_skills = activation["candidate_skills"]
                             declared_skill_tools = activation["declared_skill_tools"]
                             authorized_skill_tools = activation["authorized_skill_tools"]
@@ -691,7 +845,10 @@ class Agent:
                             collaboration_payload = activation["collaboration_payload"]
                             retrieved_memories = activation["retrieved_memories"]
                             collaboration_stage_index = -1
-                            attempted_skills.add(selected_skill)
+                            checkpoint_service.checkpoint(
+                                run_context,
+                                CheckpointBoundary.SKILL_REROUTED,
+                            )
                             self.trace.record(
                                 "skill_reroute_selected",
                                 {
@@ -700,7 +857,7 @@ class Agent:
                                     "model_call_id": route_result.router_model_call_id,
                                     "model_role": ModelRole.ROUTER.value,
                                     "previous_skill": previous_skill,
-                                    "selected_skill": selected_skill,
+                                    "selected_skill": active_skill_name(),
                                     "route_source": route_result.route_source,
                                     "fallback_reason": route_result.fallback_reason,
                                     "authorized_tools": authorized_skill_tools,
@@ -719,7 +876,7 @@ class Agent:
                                 "step_id": step_identity.step_id,
                                 "model_call_id": reroute_result.router_model_call_id,
                                 "model_role": ModelRole.ROUTER.value,
-                                "previous_skill": selected_skill,
+                                "previous_skill": active_skill_name(),
                                 "selected_skill": rerouted_skill,
                                 "route_source": reroute_result.route_source,
                                 "fallback_reason": reroute_result.fallback_reason,
@@ -751,7 +908,7 @@ class Agent:
 
             gate_results = self.collaboration_coordinator.evaluate_quality_gates(
                 plan=collaboration_plan,
-                steps=steps,
+                steps=list(run_context.steps),
                 approved=approved,
             )
             self.trace.record(
@@ -765,12 +922,15 @@ class Agent:
             )
             final_answer_present = final_answer is not None
             if final_answer is None:
-                final_answer = self.context_builder.summarize(task, steps)
+                final_answer = self.context_builder.summarize(
+                    task,
+                    list(run_context.steps),
+                )
             if failure_reason is None:
                 decision = TerminationPolicy().decide(
                     TerminationFacts(
-                        selected_skill=selected_skill,
-                        steps=steps,
+                        selected_skill=active_skill_name(),
+                        steps=list(run_context.steps),
                         gate_results=gate_results,
                         collaboration_denied=collaboration_denied,
                         permission_denied=permission_denied,
@@ -787,12 +947,12 @@ class Agent:
                     failure_reason,
                 )
 
-            if success and persist_memory and selected_skill is not None:
+            if success and persist_memory and active_skill_name() is not None:
                 candidates = self.memory_extractor.extract_success(
                     task=task,
                     source_trace_id=self.trace.run_id,
-                    selected_skill=selected_skill,
-                    steps=steps,
+                    selected_skill=active_skill_name(),
+                    steps=list(run_context.steps),
                     final_answer=final_answer,
                 )
                 for candidate in candidates:
@@ -818,6 +978,26 @@ class Agent:
                     },
                 )
 
+            terminal_reason = failure_reason or "completed"
+            run_context.terminate(
+                success=success,
+                status=(RunStatus.SUCCEEDED if success else RunStatus.FAILED),
+                reason_code=terminal_reason,
+                sanitized_reason=str(
+                    self.session.redactor.redact_text(
+                        terminal_reason
+                    ).sanitized
+                ),
+                final_answer_present=bool(final_answer),
+            )
+            checkpoint_service.checkpoint(
+                run_context,
+                (
+                    CheckpointBoundary.RUN_SUCCEEDED
+                    if success
+                    else CheckpointBoundary.RUN_FAILED
+                ),
+            )
             self.trace.record(
                 "run_finished",
                 {
@@ -838,10 +1018,6 @@ class Agent:
             ):
                 self.trace.record("hook_event", hook_event)
             self.store.finish_run(run_id, status="success" if success else "failed")
-            if success:
-                run_state.succeed()
-            else:
-                run_state.fail(failure_reason or "run_failed")
             emit(
                 "run_finished",
                 success=success,
@@ -852,10 +1028,10 @@ class Agent:
                 task=task,
                 workspace=str(self.workspace),
                 final_answer=final_answer,
-                steps=steps,
+                steps=list(run_context.steps),
                 trace_path=str(self.trace.path),
                 success=success,
-                selected_skill=selected_skill,
+                selected_skill=active_skill_name(),
                 skill_score=route_result.skill_score,
                 skill_route_source=route_result.route_source,
                 skill_fallback_reason=route_result.fallback_reason,
@@ -867,10 +1043,21 @@ class Agent:
                 session_id=run_state.session_id,
                 run_id=run_state.run_id,
                 status=run_state.status.value,
+                checkpoint_degraded=run_context.checkpoint_degraded,
             )
         except KeyboardInterrupt:
             if run_state.status is RunStatus.RUNNING:
-                run_state.cancel("keyboard_interrupt")
+                run_context.terminate(
+                    success=False,
+                    status=RunStatus.CANCELLED,
+                    reason_code="keyboard_interrupt",
+                    sanitized_reason="Run cancelled by keyboard interrupt.",
+                    final_answer_present=False,
+                )
+                checkpoint_service.checkpoint(
+                    run_context,
+                    CheckpointBoundary.RUN_CANCELLED,
+                )
             self._record_cancelled_run(
                 run_id=run_id,
                 written_memories=written_memories,
@@ -879,7 +1066,22 @@ class Agent:
             raise
         except Exception as exc:
             if run_state.status is RunStatus.RUNNING:
-                run_state.fail(f"{type(exc).__name__}: {exc}")
+                safe_error = str(
+                    self.session.redactor.redact_text(
+                        f"{type(exc).__name__}: {exc}"
+                    ).sanitized
+                )
+                run_context.terminate(
+                    success=False,
+                    status=RunStatus.FAILED,
+                    reason_code="agent_exception",
+                    sanitized_reason=safe_error,
+                    final_answer_present=False,
+                )
+                checkpoint_service.checkpoint(
+                    run_context,
+                    CheckpointBoundary.RUN_FAILED,
+                )
             self._record_failed_run(
                 run_id=run_id,
                 written_memories=written_memories,
@@ -1047,3 +1249,20 @@ class Agent:
             return f"path={path!r}, dry_run={dry_run}"
         path = str(arguments.get("path", "."))[:240]
         return f"path={path!r}"
+
+    @staticmethod
+    def _side_effect_class(
+        permission_level: PermissionLevel,
+        *,
+        is_executable: bool,
+    ) -> SideEffectClass:
+        if is_executable or permission_level is PermissionLevel.CODE_EXECUTION:
+            return SideEffectClass.CODE_EXECUTION
+        if permission_level is PermissionLevel.WORKSPACE_WRITE:
+            return SideEffectClass.WORKSPACE_WRITE
+        if permission_level in {
+            PermissionLevel.READ_ONLY,
+            PermissionLevel.COMMAND_SAFE,
+        }:
+            return SideEffectClass.READ_ONLY
+        return SideEffectClass.OTHER_EFFECT
