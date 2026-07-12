@@ -49,8 +49,9 @@ Only one Skill can be active. `ActiveSkillState` records:
 - estimated instruction tokens and activation time;
 - an in-memory reference to the loaded `SkillDefinition`.
 
-The definition hash uses a real Registry content hash when available. Otherwise,
-it hashes canonical Skill-definition content and never uses Python `repr`.
+The definition hash is recomputed from the actual in-workspace Skill source bytes
+when the source exists. Otherwise, it hashes canonical Skill-definition content.
+It never trusts a caller-supplied hash field and never uses Python `repr`.
 
 The in-memory state may retain full instructions. The checkpoint snapshot omits
 the full body and persists only the stable source, hash, policy fields, allowed
@@ -163,8 +164,10 @@ Trace-run tables.
 
 `save`, `load`, `load_latest`, and `list_for_run` expose checkpoint operations
 without exposing the SQLite connection to Agent code. `load_latest` orders by
-integer sequence. Writes use SQLite transaction semantics and preserve the
-existing best-effort POSIX `0600` database mode.
+integer sequence. Save starts an immediate transaction and rejects a sequence
+less than or equal to the current maximum for that run; gaps remain valid after
+best-effort failures. Writes preserve the existing best-effort POSIX `0600`
+database mode.
 
 ## 8. Redaction and Persisted Fields
 
@@ -194,6 +197,11 @@ Checkpoint persistence is best-effort durability in P1-A. A save failure records
 a redacted `checkpoint_failed` Trace event, sets `checkpoint_degraded=true`, and
 preserves the original Agent/Tool result and in-memory ledger. Runtime does not
 retry the Tool, turn a failure into success, or replace the primary exception.
+
+Once `ToolExecutor` has returned a real `ToolResult`, analyzer, compressor,
+Agent-step, or Artifact-linking failures cannot leave that ToolCall in `STARTED`.
+The lifecycle records the known success/failure terminal state before propagating
+the post-processing exception and writing the run-failure checkpoint.
 
 P1-A does not claim that Tool execution and checkpoint persistence are one
 transaction. A crash between `TOOL_STARTED` and `TOOL_TERMINAL` is evidence for

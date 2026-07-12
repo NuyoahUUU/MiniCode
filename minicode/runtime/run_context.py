@@ -65,7 +65,11 @@ class ActiveSkillState:
         canonical_definition = definition.model_dump(mode="json")
         canonical_definition.pop("content_hash", None)
         canonical_definition.pop("source", None)
-        definition_hash = definition.content_hash or _stable_hash(canonical_definition)
+        definition_hash = _definition_hash(
+            definition,
+            workspace=workspace,
+            canonical_definition=canonical_definition,
+        )
         inventory = tuple(
             sorted(
                 [*definition.scripts, *definition.references, *definition.assets]
@@ -328,6 +332,11 @@ class RunContext:
         else:
             self.state.fail(reason_code)
         last_step = self._steps[-1] if self._steps else None
+        last_tool_call = (
+            self.tool_calls.records[-1]
+            if self.tool_calls is not None and self.tool_calls.records
+            else None
+        )
         self._termination = RunTerminationState(
             success=success,
             status=status,
@@ -335,8 +344,20 @@ class RunContext:
             sanitized_reason=sanitized_reason,
             final_answer_present=final_answer_present,
             completed_at=utc_now(),
-            last_step_id=last_step.step_id if last_step else None,
-            last_tool_call_id=last_step.tool_call_id if last_step else None,
+            last_step_id=(
+                last_step.step_id
+                if last_step is not None
+                else last_tool_call.step_id if last_tool_call is not None else None
+            ),
+            last_tool_call_id=(
+                last_step.tool_call_id
+                if last_step is not None and last_step.tool_call_id is not None
+                else (
+                    last_tool_call.tool_call_id
+                    if last_tool_call is not None
+                    else None
+                )
+            ),
         )
         self._touch()
         return self._termination
@@ -377,3 +398,22 @@ def _stable_source(definition: SkillDefinition, workspace: Path) -> str:
         except ValueError:
             return path.name
     return path.as_posix()
+
+
+def _definition_hash(
+    definition: SkillDefinition,
+    *,
+    workspace: Path,
+    canonical_definition: dict[str, Any],
+) -> str:
+    if definition.source:
+        source_path = Path(definition.source).expanduser()
+        if not source_path.is_absolute():
+            source_path = workspace.expanduser().resolve() / source_path
+        try:
+            resolved = source_path.resolve()
+            if resolved.is_relative_to(workspace.expanduser().resolve()) and resolved.is_file():
+                return hashlib.sha256(resolved.read_bytes()).hexdigest()
+        except OSError:
+            pass
+    return _stable_hash(canonical_definition)

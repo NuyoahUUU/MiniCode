@@ -48,6 +48,26 @@ def test_active_skill_hash_is_stable_and_tracks_definition_changes(tmp_path):
     assert first.definition_hash != changed.definition_hash
     assert first.definition_hash != hash(repr(_skill()))
 
+    forged_first = _skill().model_copy(update={"content_hash": "f" * 64})
+    forged_changed = _skill(instructions="Forged change.").model_copy(
+        update={"content_hash": "f" * 64}
+    )
+    first_state = ActiveSkillState.from_definition(
+        forged_first,
+        selection_source="lexical",
+        selected_at_step=0,
+        activation_revision=1,
+        workspace=tmp_path,
+    )
+    changed_state = ActiveSkillState.from_definition(
+        forged_changed,
+        selection_source="lexical",
+        selected_at_step=0,
+        activation_revision=1,
+        workspace=tmp_path,
+    )
+    assert first_state.definition_hash != changed_state.definition_hash
+
 
 def test_active_skill_checkpoint_snapshot_excludes_full_body(tmp_path):
     state = ActiveSkillState.from_definition(

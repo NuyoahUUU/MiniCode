@@ -15,9 +15,14 @@ from minicode.runtime.checkpoints import (
     CheckpointDecodeError,
     SQLiteCheckpointStore,
 )
-from minicode.runtime.run_context import PermissionStateSummary, RunContext
+from minicode.runtime.run_context import (
+    PermissionStateSummary,
+    RunArtifactRef,
+    RunContext,
+)
 from minicode.runtime.tool_ledger import SideEffectClass
 from minicode.security.redaction import Redactor
+from minicode.skills.models import SkillDefinition
 
 
 def _context(tmp_path, *, run_id: str = "run_1", task: str = "inspect repo"):
@@ -126,6 +131,49 @@ def test_checkpoint_snapshot_contains_only_sanitized_contract_fields(tmp_path):
     assert str(tmp_path) not in encoded
 
 
+def test_checkpoint_codec_redacts_entire_snapshot_before_store_boundary(tmp_path):
+    secret = "sk-abcdefghijklmnopqrstuv"
+    context = _context(tmp_path)
+    context.activate_skill(
+        SkillDefinition(
+            name="secret_skill",
+            description="test",
+            intent="test",
+            tools=["read_file"],
+            permission="read_only",
+            boundary=f"password={secret}",
+            instructions="safe body",
+        ),
+        selection_source="manual",
+        selected_at_step=0,
+    )
+    context.tool_calls.propose(
+        tool_call_id="tool_secret",
+        step_id=context.current_step.step_id,
+        parent_model_call_id=context.current_step.model_call_id,
+        tool_name="read_file",
+        normalized_arguments_hash="c" * 64,
+        sanitized_arguments_summary=f"token={secret}",
+        permission_classification="READ_ONLY",
+        side_effect_class=SideEffectClass.READ_ONLY,
+    )
+    context.add_artifact_ref(
+        RunArtifactRef(
+            artifact_id="art_secret",
+            tool_call_id="tool_1",
+            artifact_type="read_file_output",
+            sanitized_summary=f"api_key={secret}",
+            content_hash="b" * 64,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+
+    encoded = CheckpointCodec().encode(_snapshot(context))
+
+    assert secret not in encoded
+    assert encoded.count("[REDACTED:") >= 3
+
+
 def test_sqlite_checkpoint_store_saves_loads_and_orders_by_sequence(tmp_path):
     sqlite_store = SQLiteStore(tmp_path)
     sqlite_store.initialize()
@@ -162,7 +210,7 @@ def test_checkpoint_sequence_is_unique_per_run_but_can_restart_for_another_run(t
     first = _snapshot(_context(tmp_path, run_id="run_1"))
     store.save(first)
 
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(ValueError, match="monotonic"):
         duplicate_sequence = first.model_copy(
             update={"checkpoint_id": "checkpoint_duplicate"}
         )
@@ -172,6 +220,21 @@ def test_checkpoint_sequence_is_unique_per_run_but_can_restart_for_another_run(t
     assert other.sequence == 1
     store.save(other)
     assert store.load_latest("run_2") == other
+
+
+def test_sqlite_checkpoint_store_rejects_out_of_order_sequence(tmp_path):
+    sqlite_store = SQLiteStore(tmp_path)
+    sqlite_store.initialize()
+    store = SQLiteCheckpointStore(sqlite_store.db_path, redactor=Redactor())
+    context = _context(tmp_path)
+    sequence_one = _snapshot(context, CheckpointBoundary.RUN_STARTED)
+    sequence_two = _snapshot(context, CheckpointBoundary.TOOL_PROPOSED)
+
+    store.save(sequence_two)
+    with pytest.raises(ValueError, match="monotonic"):
+        store.save(sequence_one)
+
+    assert [item.sequence for item in store.list_for_run("run_1")] == [2]
 
 
 def test_sqlite_store_defense_in_depth_redacts_before_writing(tmp_path):

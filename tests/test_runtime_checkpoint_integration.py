@@ -10,6 +10,7 @@ import pytest
 from minicode.agent.loop import Agent
 from minicode.agent.models import LLMResponse, ToolCall
 from minicode.llm.base import BaseLLM
+from minicode.repair.pytest_analyzer import PytestFailureAnalyzer
 from minicode.runtime.checkpoints import CheckpointBoundary
 from minicode.runtime.tool_ledger import RecoveryState, ToolCallStatus
 from minicode.tools.file_tools import ListFilesTool
@@ -188,6 +189,16 @@ def test_skill_reroute_updates_same_context_and_writes_reroute_boundary(tmp_path
     assert CheckpointBoundary.SKILL_REROUTED in boundaries
 
 
+def test_slash_command_skill_activation_records_selection_source(tmp_path):
+    _prepare_repo(tmp_path)
+    agent = Agent.create(tmp_path)
+
+    result = agent.run("/summary", persist_memory=False)
+
+    assert result.success
+    assert agent.last_run_context.active_skill.selection_source == "slash_command"
+
+
 def test_permission_denial_and_validation_failure_are_terminal_ledger_records(tmp_path):
     agent = Agent.create(tmp_path)
     agent.llm = SequenceLLM(
@@ -202,6 +213,7 @@ def test_permission_denial_and_validation_failure_are_terminal_ledger_records(tm
             LLMResponse(thought="done", final_answer="not executed"),
         ]
     )
+
     denied = agent.run("run command sudo ls", persist_memory=False)
 
     assert not denied.success
@@ -231,6 +243,10 @@ def test_permission_denial_and_validation_failure_are_terminal_ledger_records(tm
     assert record.status is ToolCallStatus.REJECTED
     assert record.error_code == "strict_schema_validation_failed"
     assert not hasattr(record, "raw_arguments")
+    assert invalid_agent.last_run_context.termination.last_tool_call_id == (
+        record.tool_call_id
+    )
+    assert invalid_agent.last_run_context.termination.last_step_id == record.step_id
 
 
 def test_tool_failure_remains_failed_and_started_checkpoint_has_recovery_evidence(tmp_path):
@@ -264,6 +280,107 @@ def test_tool_failure_remains_failed_and_started_checkpoint_has_recovery_evidenc
         is RecoveryState.UNKNOWN_EFFECT
     )
 
+
+def test_known_tool_result_is_terminal_even_if_postprocessing_raises(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "README.md").write_text("# Demo\n", encoding="utf-8")
+    agent = Agent.create(tmp_path)
+    agent.llm = SequenceLLM(
+        [
+            LLMResponse(
+                thought="list",
+                tool_call=ToolCall(name="list_files", arguments={"path": "."}),
+            )
+        ]
+    )
+
+    def fail_postprocessing(tool_call, result):
+        del tool_call, result
+        raise RuntimeError("postprocessing failed")
+
+    monkeypatch.setattr(agent.context_compressor, "compress", fail_postprocessing)
+
+    with pytest.raises(RuntimeError, match="postprocessing failed"):
+        agent.run("summarize this repo", persist_memory=False)
+
+    record = agent.last_run_context.tool_calls.records[0]
+    assert record.status is ToolCallStatus.SUCCEEDED
+    boundaries = [
+        item.boundary
+        for item in agent.session.checkpoint_store.list_for_run(
+            agent.last_run_context.state.run_id
+        )
+    ]
+    assert CheckpointBoundary.TOOL_TERMINAL in boundaries
+    assert boundaries[-1] is CheckpointBoundary.RUN_FAILED
+
+
+def test_failed_test_result_is_terminal_when_failure_analysis_raises(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "test_failure.py").write_text(
+        "def test_failure():\n    assert False\n",
+        encoding="utf-8",
+    )
+    agent = Agent.create(tmp_path)
+
+    def fail_analysis(self, output):
+        del self, output
+        raise RuntimeError("analysis failed")
+
+    monkeypatch.setattr(PytestFailureAnalyzer, "analyze", fail_analysis)
+
+    with pytest.raises(RuntimeError, match="analysis failed"):
+        agent.run("fix failing pytest", persist_memory=False, approved=True)
+
+    record = agent.last_run_context.tool_calls.records[0]
+    assert record.status is ToolCallStatus.FAILED
+    assert CheckpointBoundary.TOOL_TERMINAL in [
+        item.boundary
+        for item in agent.session.checkpoint_store.list_for_run(
+            agent.last_run_context.state.run_id
+        )
+    ]
+
+
+def test_artifact_lookup_failure_does_not_strand_known_tool_result(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "README.md").write_text("x" * 5000, encoding="utf-8")
+    agent = Agent.create(tmp_path)
+    agent.llm = SequenceLLM(
+        [
+            LLMResponse(
+                thought="read",
+                tool_call=ToolCall(
+                    name="read_file",
+                    arguments={"path": "README.md", "max_chars": 10000},
+                ),
+            )
+        ]
+    )
+
+    def fail_lookup(artifact_id):
+        del artifact_id
+        raise RuntimeError("artifact lookup failed")
+
+    monkeypatch.setattr(agent.artifact_store, "get", fail_lookup)
+
+    with pytest.raises(RuntimeError, match="artifact lookup failed"):
+        agent.run("review current code", persist_memory=False)
+
+    record = agent.last_run_context.tool_calls.records[0]
+    assert record.status is ToolCallStatus.SUCCEEDED
+    assert CheckpointBoundary.TOOL_TERMINAL in [
+        item.boundary
+        for item in agent.session.checkpoint_store.list_for_run(
+            agent.last_run_context.state.run_id
+        )
+    ]
 
 def test_artifact_ref_survives_in_run_context_and_terminal_checkpoint(tmp_path):
     _prepare_repo(tmp_path, large=True)

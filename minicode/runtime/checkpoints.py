@@ -166,7 +166,7 @@ class CheckpointCodec:
             previous_checkpoint_id=previous_checkpoint_id,
             payload_hash="",
         )
-        return self.seal(snapshot)
+        return self.sanitize_and_seal(snapshot, redactor)
 
     def seal(self, snapshot: CheckpointSnapshot) -> CheckpointSnapshot:
         _ensure_utc_datetimes(snapshot.model_dump(mode="python"))
@@ -291,7 +291,22 @@ class SQLiteCheckpointStore:
     def save(self, snapshot: CheckpointSnapshot) -> CheckpointSnapshot:
         safe_snapshot = self.codec.sanitize_and_seal(snapshot, self.redactor)
         payload_json = self.codec.encode(safe_snapshot)
-        with sqlite3.connect(self.db_path) as conn:
+        with sqlite3.connect(self.db_path, isolation_level=None) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            latest = conn.execute(
+                "SELECT MAX(sequence) FROM run_checkpoints WHERE run_id = ?",
+                (safe_snapshot.run_id,),
+            ).fetchone()
+            latest_sequence = latest[0] if latest is not None else None
+            if (
+                latest_sequence is not None
+                and safe_snapshot.sequence <= int(latest_sequence)
+            ):
+                conn.rollback()
+                raise ValueError(
+                    "Checkpoint sequence must be strictly monotonic for a run: "
+                    f"latest={latest_sequence}, new={safe_snapshot.sequence}."
+                )
             conn.execute(
                 """
                 INSERT INTO run_checkpoints (
@@ -314,6 +329,7 @@ class SQLiteCheckpointStore:
                     safe_snapshot.previous_checkpoint_id,
                 ),
             )
+            conn.commit()
         return safe_snapshot
 
     def load(self, checkpoint_id: str) -> CheckpointSnapshot:

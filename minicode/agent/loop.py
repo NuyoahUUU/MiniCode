@@ -275,7 +275,15 @@ class Agent:
                     "retrieved_memories": memories,
                 }
 
-            activation = activate_route(route_result, selected_at_step=0)
+            activation = activate_route(
+                route_result,
+                selected_at_step=0,
+                selection_source=(
+                    "manual"
+                    if manual_resolution is not None
+                    else "slash_command" if slash_command is not None else None
+                ),
+            )
             skill_catalog = activation["skill_catalog"]
             candidate_skills = activation["candidate_skills"]
             declared_skill_tools = activation["declared_skill_tools"]
@@ -697,56 +705,65 @@ class Agent:
                 permission_denied = permission_denied or execution.permission_denied
                 if execution.permission_event is not None:
                     permission_events.append(execution.permission_event)
-                if result.name == "run_tests" and not result.ok:
-                    failure_reports = [
-                        report.model_dump()
-                        for report in PytestFailureAnalyzer().analyze(result.content)
-                    ]
-                    result.data["failure_reports"] = failure_reports
-                    self.trace.record(
-                        "pytest_failure_analyzed",
-                        {
-                            "step": index,
-                            "tool_name": result.name,
-                            "reports": failure_reports,
-                        },
-                    )
-                result = self.context_compressor.compress(response.tool_call, result)
-                step = AgentStep(
-                    index=index,
-                    step_id=step_identity.step_id,
-                    model_call_id=step_identity.model_call_id,
-                    tool_call_id=tool_call_id,
-                    parent_call_id=step_identity.model_call_id,
-                    thought=response.thought,
-                    tool_call=response.tool_call,
-                    tool_result=result,
-                )
-                run_context.append_step(step)
-                if result.raw_output_artifact_id is not None:
-                    artifact = self.artifact_store.get(
-                        result.raw_output_artifact_id
-                    )
-                    run_context.add_artifact_ref(
-                        RunArtifactRef(
-                            artifact_id=artifact.id,
-                            tool_call_id=tool_call_id,
-                            artifact_type=artifact.type,
-                            sanitized_summary=artifact.summary,
-                            content_hash=str(
-                                artifact.metadata.get(
-                                    "raw_content_fingerprint",
-                                    result.data.get(
-                                        "raw_content_fingerprint",
-                                        "",
-                                    ),
-                                )
-                            ),
-                            created_at=datetime.fromisoformat(
-                                artifact.created_at
-                            ),
+                try:
+                    if result.name == "run_tests" and not result.ok:
+                        failure_reports = [
+                            report.model_dump()
+                            for report in PytestFailureAnalyzer().analyze(
+                                result.content
+                            )
+                        ]
+                        result.data["failure_reports"] = failure_reports
+                        self.trace.record(
+                            "pytest_failure_analyzed",
+                            {
+                                "step": index,
+                                "tool_name": result.name,
+                                "reports": failure_reports,
+                            },
                         )
+                    result = self.context_compressor.compress(
+                        response.tool_call,
+                        result,
                     )
+                    step = AgentStep(
+                        index=index,
+                        step_id=step_identity.step_id,
+                        model_call_id=step_identity.model_call_id,
+                        tool_call_id=tool_call_id,
+                        parent_call_id=step_identity.model_call_id,
+                        thought=response.thought,
+                        tool_call=response.tool_call,
+                        tool_result=result,
+                    )
+                    run_context.append_step(step)
+                    if result.raw_output_artifact_id is not None:
+                        artifact = self.artifact_store.get(
+                            result.raw_output_artifact_id
+                        )
+                        run_context.add_artifact_ref(
+                            RunArtifactRef(
+                                artifact_id=artifact.id,
+                                tool_call_id=tool_call_id,
+                                artifact_type=artifact.type,
+                                sanitized_summary=artifact.summary,
+                                content_hash=str(
+                                    artifact.metadata.get(
+                                        "raw_content_fingerprint",
+                                        result.data.get(
+                                            "raw_content_fingerprint",
+                                            "",
+                                        ),
+                                    )
+                                ),
+                                created_at=datetime.fromisoformat(
+                                    artifact.created_at
+                                ),
+                            )
+                        )
+                except Exception:
+                    tool_lifecycle.completed(tool_call_id, result)
+                    raise
                 tool_lifecycle.completed(tool_call_id, result)
                 self.trace.record(
                     "tool_result",
