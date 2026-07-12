@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from minicode.agent.models import AgentStep, LLMResponse
+from minicode.context.models import ModelRequest
+from minicode.llm.base import (
+    BaseLLM,
+    SkillSelectionUnavailable,
+    TextDeltaCallback,
+)
+from minicode.llm.config import LLMConfigurationError, LLMSettings
+from minicode.llm.fake import RuleBasedLLM
+from minicode.llm.kimi import (
+    KimiAdapter,
+    LLMAdapterError,
+    LLMPartialStreamError,
+)
+
+
+@dataclass
+class FallbackLLM(BaseLLM):
+    primary: BaseLLM
+    fallback: BaseLLM
+    secrets: list[str] = field(default_factory=list)
+
+    @property
+    def provider_name(self) -> str:
+        return self.primary.provider_name
+
+    @property
+    def model_name(self) -> str | None:
+        return self.primary.model_name
+
+    def next_response(
+        self,
+        task: str,
+        context: str,
+        steps: list[AgentStep],
+        tools: list[dict[str, Any]],
+        on_text_delta: TextDeltaCallback | None = None,
+    ) -> LLMResponse:
+        try:
+            response = self._call(
+                self.primary,
+                task,
+                context,
+                steps,
+                tools,
+                on_text_delta,
+            )
+            updates: dict[str, object] = {}
+            if response.provider is None:
+                updates["provider"] = self.primary.provider_name
+            if response.model is None:
+                updates["model"] = self.primary.model_name
+            return response.model_copy(update=updates) if updates else response
+        except LLMPartialStreamError:
+            raise
+        except LLMAdapterError as exc:
+            response = self._call(
+                self.fallback,
+                task,
+                context,
+                steps,
+                tools,
+                on_text_delta,
+            )
+            reason = self._redact(str(exc))
+            return response.model_copy(
+                update={
+                    "provider": self.fallback.provider_name,
+                    "model": self.fallback.model_name,
+                    "fallback_from": self.primary.provider_name,
+                    "fallback_reason": reason,
+                }
+            )
+
+    def next_model_response(
+        self,
+        request: ModelRequest,
+        steps: list[AgentStep],
+        on_text_delta: TextDeltaCallback | None = None,
+    ) -> LLMResponse:
+        try:
+            response = self.primary.next_model_response(
+                request,
+                steps,
+                on_text_delta=on_text_delta,
+            )
+            updates: dict[str, object] = {}
+            if response.provider is None:
+                updates["provider"] = self.primary.provider_name
+            if response.model is None:
+                updates["model"] = self.primary.model_name
+            return response.model_copy(update=updates) if updates else response
+        except LLMPartialStreamError:
+            raise
+        except LLMAdapterError as exc:
+            response = self.fallback.next_model_response(
+                request,
+                steps,
+                on_text_delta=on_text_delta,
+            )
+            return response.model_copy(
+                update={
+                    "provider": self.fallback.provider_name,
+                    "model": self.fallback.model_name,
+                    "fallback_from": self.primary.provider_name,
+                    "fallback_reason": self._redact(str(exc)),
+                }
+            )
+
+    def select_skill(
+        self,
+        task: str,
+        catalog: list[dict[str, str]],
+    ) -> str | None:
+        try:
+            return self.primary.select_skill(task, catalog)
+        except SkillSelectionUnavailable as exc:
+            raise SkillSelectionUnavailable(self._redact(str(exc))) from exc
+
+    @staticmethod
+    def _call(
+        llm: BaseLLM,
+        task: str,
+        context: str,
+        steps: list[AgentStep],
+        tools: list[dict[str, Any]],
+        on_text_delta: TextDeltaCallback | None,
+    ) -> LLMResponse:
+        if on_text_delta is None:
+            return llm.next_response(task, context, steps, tools)
+        return llm.next_response(
+            task,
+            context,
+            steps,
+            tools,
+            on_text_delta=on_text_delta,
+        )
+
+    def _redact(self, text: str) -> str:
+        redacted = text
+        for secret in self.secrets:
+            if secret:
+                redacted = redacted.replace(secret, "<redacted>")
+        return redacted
+
+
+def create_primary_llm(settings: LLMSettings) -> BaseLLM:
+    if not settings.enabled or settings.provider == "rule_based":
+        return RuleBasedLLM()
+    if settings.provider in {"kimi", "kimi_code", "moonshot"}:
+        return KimiAdapter(settings)
+    raise LLMConfigurationError(
+        f"Unsupported enabled LLM provider: {settings.provider}"
+    )
+
+
+def create_llm(settings: LLMSettings) -> BaseLLM:
+    primary = create_primary_llm(settings)
+    if not settings.enabled or settings.fallback == "none":
+        return primary
+    if settings.fallback == "rule_based":
+        return FallbackLLM(
+            primary=primary,
+            fallback=RuleBasedLLM(),
+            secrets=[settings.api_key.get_secret_value()],
+        )
+    raise LLMConfigurationError(f"Unsupported LLM fallback: {settings.fallback}")
