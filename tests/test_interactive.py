@@ -1,0 +1,388 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from datetime import datetime, timedelta, timezone
+
+from typer.testing import CliRunner
+
+from minicode.agent.events import AgentEvent, ApprovalRequest
+from minicode.agent.models import AgentRun
+from minicode.cli import app
+from minicode.interactive import InteractiveShell
+from minicode.runtime.conversation import ConversationSession
+import minicode.interactive as interactive_module
+
+
+def test_conversation_keeps_latest_twelve_complete_messages():
+    session = ConversationSession(max_messages=12, max_chars=12_000)
+
+    for index in range(14):
+        session.append("user", f"message-{index}")
+
+    snapshot = session.snapshot()
+    assert len(snapshot) == 12
+    assert snapshot[0]["content"] == "message-2"
+    assert snapshot[-1]["content"] == "message-13"
+
+
+def test_conversation_drops_old_messages_to_character_budget_and_clears():
+    session = ConversationSession(max_messages=12, max_chars=10)
+    session.append("user", "123456")
+    session.append("assistant", "abcdef")
+
+    assert session.snapshot() == [
+        {"role": "assistant", "content": "abcdef"}
+    ]
+
+    session.clear()
+    assert session.snapshot() == []
+
+
+def test_interactive_loads_optional_readline_support():
+    assert hasattr(interactive_module, "_readline")
+    assert (
+        interactive_module._readline is None
+        or interactive_module._readline.__name__ == "readline"
+    )
+
+
+def test_interactive_strips_arrow_key_escape_sequences_before_routing():
+    assert InteractiveShell._clean_input("\x1b[A\x1b[A\x1b[B\x1b[B不是") == "不是"
+    assert InteractiveShell._clean_input("审查\tWidget") == "审查 Widget"
+
+
+class FakeCommandRegistry:
+    @staticmethod
+    def list_commands():
+        return [SimpleNamespace(name="/summary", description="Summarize repo")]
+
+
+class FakeSession:
+    command_registry = FakeCommandRegistry()
+
+    def __init__(self, workspace: Path) -> None:
+        self.workspace = workspace
+
+    def state(self):
+        return SimpleNamespace(
+            project_name=self.workspace.name,
+            workspace=str(self.workspace),
+            llm_model="kimi-for-coding",
+            llm_provider="kimi_code",
+        )
+
+
+class FakeInteractiveAgent:
+    def __init__(self, workspace: Path) -> None:
+        self.session = FakeSession(workspace)
+        self.tasks: list[str] = []
+        self.histories: list[list[dict[str, str]]] = []
+        self.request_approval = False
+        self.approval_decisions: list[bool] = []
+
+    def run(
+        self,
+        task,
+        persist_memory=True,
+        approved=False,
+        conversation_history=None,
+        on_event=None,
+        approval_callback=None,
+    ):
+        self.tasks.append(task)
+        self.histories.append(list(conversation_history or []))
+        if self.request_approval:
+            assert approval_callback is not None
+            self.approval_decisions.append(
+                approval_callback(
+                    ApprovalRequest(
+                        session_id="sess_test",
+                        run_id="run_test",
+                        tool_call_id=f"tool_{len(self.approval_decisions)}",
+                        tool_name="run_command",
+                        risk_level="WORKSPACE_WRITE",
+                        reason="Workspace write requires approval.",
+                        arguments_summary="command='touch marker.txt', cwd='.'",
+                        canonical_arguments_hash="a" * 64,
+                        requested_execution_policy={"isolation": "HARDENED_PROCESS"},
+                        effective_execution_policy={"isolation": "HARDENED_PROCESS"},
+                        requested_isolation_level="HARDENED_PROCESS",
+                        effective_isolation_level="HARDENED_PROCESS",
+                        unavailable_protections=[],
+                        degraded=False,
+                        created_at=datetime.now(timezone.utc),
+                        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+                    )
+                )
+            )
+        answer = f"answer:{task}"
+        if on_event is not None:
+            on_event(AgentEvent(kind="text_delta", payload={"text": "answer:"}))
+            on_event(AgentEvent(kind="text_delta", payload={"text": task}))
+            on_event(
+                AgentEvent(
+                    kind="run_finished",
+                    payload={"success": True, "trace_path": "trace.jsonl"},
+                )
+            )
+        return AgentRun(
+            task=task,
+            workspace=str(self.session.workspace),
+            final_answer=answer,
+            steps=[],
+            trace_path="trace.jsonl",
+            success=True,
+        )
+
+
+class FakeToolPreambleAgent(FakeInteractiveAgent):
+    def run(
+        self,
+        task,
+        persist_memory=True,
+        approved=False,
+        conversation_history=None,
+        on_event=None,
+        approval_callback=None,
+    ):
+        self.tasks.append(task)
+        self.histories.append(list(conversation_history or []))
+        assert on_event is not None
+        on_event(
+            AgentEvent(
+                kind="text_delta",
+                payload={"text": "I need to inspect the workspace first."},
+            )
+        )
+        on_event(
+            AgentEvent(
+                kind="tool_started",
+                payload={"tool_name": "read_file"},
+            )
+        )
+        on_event(
+            AgentEvent(
+                kind="tool_finished",
+                payload={
+                    "tool_name": "read_file",
+                    "ok": True,
+                    "summary": "README.md read",
+                },
+            )
+        )
+        return AgentRun(
+            task=task,
+            workspace=str(self.session.workspace),
+            final_answer="MCP servers integrated: none.",
+            steps=[],
+            trace_path="trace.jsonl",
+            success=True,
+        )
+
+
+class FakeDeniedToolPreambleAgent(FakeInteractiveAgent):
+    def run(
+        self,
+        task,
+        persist_memory=True,
+        approved=False,
+        conversation_history=None,
+        on_event=None,
+        approval_callback=None,
+    ):
+        assert on_event is not None
+        on_event(
+            AgentEvent(
+                kind="text_delta",
+                payload={"text": "I need to inspect the workspace first."},
+            )
+        )
+        on_event(
+            AgentEvent(
+                kind="tool_finished",
+                payload={
+                    "tool_name": "read_file",
+                    "ok": False,
+                    "summary": "permission denied",
+                },
+            )
+        )
+        return AgentRun(
+            task=task,
+            workspace=str(self.session.workspace),
+            final_answer="No file was read.",
+            steps=[],
+            trace_path="trace.jsonl",
+            success=True,
+        )
+
+
+class FakePartialStreamAgent(FakeInteractiveAgent):
+    def run(
+        self,
+        task,
+        persist_memory=True,
+        approved=False,
+        conversation_history=None,
+        on_event=None,
+        approval_callback=None,
+    ):
+        assert on_event is not None
+        on_event(AgentEvent(kind="text_delta", payload={"text": "Partial answer"}))
+        raise RuntimeError("stream broke")
+
+
+def test_bare_minicode_starts_and_exits_interactive_shell(tmp_path, monkeypatch):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert "MiniCode ·" in result.output
+    assert f"Workspace: {tmp_path.resolve()}" in result.output
+    assert "Ctrl-C" in result.output
+    assert "Goodbye." in result.output
+    assert fake_agent.tasks == []
+
+
+def test_interactive_shell_keeps_history_and_clear_resets_it(
+    tmp_path,
+    monkeypatch,
+):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path), "--no-memory"],
+        input="first\nsecond\n/clear\nthird\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert fake_agent.histories[0] == []
+    assert fake_agent.histories[1][-2:] == [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "answer:first"},
+    ]
+    assert fake_agent.histories[2] == []
+    assert result.output.count("answer:first") == 1
+    assert "Conversation cleared." in result.output
+
+
+def test_interactive_shell_prompts_for_each_approval(tmp_path, monkeypatch):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.request_approval = True
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="first\ny\nsecond\nn\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert result.output.count("Approve this action?") == 2
+    assert fake_agent.approval_decisions == [True, False]
+
+
+def test_interactive_shell_ctrl_d_exits_without_agent_run(tmp_path, monkeypatch):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="",
+    )
+
+    assert result.exit_code == 0
+    assert "Goodbye." in result.output
+    assert fake_agent.tasks == []
+
+
+def test_interactive_tool_preamble_does_not_hide_final_answer_or_join_status(
+    tmp_path,
+    monkeypatch,
+):
+    fake_agent = FakeToolPreambleAgent(tmp_path.resolve())
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="inspect MCP integrations\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert result.output.count("I need to inspect the workspace first.") == 1
+    assert (
+        "I need to inspect the workspace first.\n[tool] read_file started"
+        in result.output
+    )
+    assert result.output.count("MCP servers integrated: none.") == 1
+
+
+def test_interactive_denied_tool_finishes_stream_segment_before_status(
+    tmp_path,
+    monkeypatch,
+):
+    fake_agent = FakeDeniedToolPreambleAgent(tmp_path.resolve())
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="inspect MCP integrations\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert (
+        "I need to inspect the workspace first.\n"
+        "[tool] read_file error: permission denied"
+        in result.output
+    )
+    assert result.output.count("No file was read.") == 1
+
+
+def test_interactive_partial_stream_error_starts_on_a_new_line(
+    tmp_path,
+    monkeypatch,
+):
+    fake_agent = FakePartialStreamAgent(tmp_path.resolve())
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="hello\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert "Partial answer\nMiniCode error: RuntimeError: stream broke" in result.output
