@@ -43,8 +43,8 @@ transactions, or stronger sandboxing. The current effective isolation remains
 
 Feature branch: `feature/p1a-runtime-state`
 
-Evidence-bound implementation HEAD before this report commit:
-`497743b`.
+Evidence-bound reviewed implementation HEAD before the final report update:
+`294e817`.
 
 | Commit | Message |
 |---|---|
@@ -52,8 +52,10 @@ Evidence-bound implementation HEAD before this report commit:
 | `91ca180` | `feat(runtime): add tool call ledger and checkpoint contract` |
 | `d47378c` | `feat(runtime): wire checkpointed tool lifecycle into agent runs` |
 | `497743b` | `docs(runtime): document P1-A state and checkpoint boundaries` |
+| `cf9c527` | `docs(runtime): record P1-A verification evidence` |
+| `294e817` | `fix(runtime): harden checkpoint identity and sequencing` |
 
-The commit containing this report is intentionally identified by the final Git
+The commit containing the final report update is intentionally identified by the final Git
 evidence and final chat response rather than self-referencing its own unknown hash.
 No commit or tag was pushed.
 
@@ -96,7 +98,9 @@ hash when available (or canonical definition hash), selection source, selected
 step, monotonic activation revision, allowed Tools, permission/boundary, resource
 inventory digest, token estimate, and UTC activation time.
 
-Full instructions stay in memory and are omitted from checkpoints. A successful
+The hash is recomputed from actual in-workspace source bytes or canonical
+definition content; a caller-supplied/stale hash is not trusted. Full instructions
+stay in memory and are omitted from checkpoints. A successful
 reroute updates the same `RunContext`, records the old/new transition, preserves
 ordered attempts, and writes `SKILL_REROUTED`.
 
@@ -147,9 +151,10 @@ tables and adds primary key `checkpoint_id`, unique `(run_id, sequence)`, and a
 run/sequence index.
 
 `save`, `load`, `load_latest`, and `list_for_run` are implemented. `load_latest`
-orders by integer sequence. Save uses SQLite transaction semantics, keeps the
-database connection private, and maintains the existing best-effort POSIX `0600`
-mode.
+orders by integer sequence. Save uses `BEGIN IMMEDIATE` and rejects a sequence
+less than or equal to the current maximum for that run while permitting gaps
+after best-effort failures. The database connection remains private and the
+existing best-effort POSIX `0600` mode is preserved.
 
 ## 10. Runtime Integration
 
@@ -183,8 +188,9 @@ before Sandbox execution. Ledger/checkpoint state never substitutes for a Permit
 
 ## 12. Redaction and Security
 
-The checkpoint builder applies the shared `Redactor`; the SQLite store applies it
-again and reseals the canonical hash. `checkpoint_saved` Trace events carry only
+The checkpoint builder recursively redacts the entire assembled snapshot; the
+SQLite store applies the shared `Redactor` again and reseals the canonical hash.
+`checkpoint_saved` Trace events carry only
 identity/sequence/boundary/schema/hash/status and counts, not `payload_json`.
 `checkpoint_failed` errors are redacted and do not override primary execution
 results.
@@ -198,7 +204,7 @@ failed closed with `execution_authorization_required`.
 Fresh P0 focused result:
 
 ```text
-50 passed in 3.03s
+50 passed in 2.30s
 exit 0
 ```
 
@@ -215,29 +221,36 @@ schema handling, UTC enforcement, redaction, SQLite uniqueness, and latest load.
 
 ## 15. Integration Test Results
 
-Fresh P1-A focused command result:
+Fresh P1-A focused command result after review remediation:
 
 ```text
-29 passed in 1.66s
+35 passed in 1.47s
 exit 0
 ```
 
 Integration tests use real Agent, Tool, Trace, Artifact, and SQLite paths. They
-cover successful RuleBased runs, durable Tool-start ordering, Skill reroute,
-permission and validation rejection, Tool failure, Artifact refs, Agent exception,
-cancellation, checkpoint degradation without Tool retry, and non-restoration of
-execution authority.
+cover successful RuleBased runs, durable Tool-start ordering, Skill reroute and
+slash-command provenance, permission and validation rejection, Tool failure,
+Artifact refs, Agent exception, cancellation, checkpoint degradation without Tool
+retry, non-restoration of execution authority, and analyzer/compressor/Artifact
+post-result failure windows. The completion review found four Important issues;
+all were reproduced with behavior tests and fixed before this result.
+
+An independent read-only re-review of `cf9c527..294e817` found no remaining
+Critical or Important issues and returned `Ready to merge: Yes`. It separately
+verified P1-A 35 passed, P0 50 passed, full offline 402 passed, and range
+`git diff --check`.
 
 ## 16. Full Test Result
 
 Fresh complete offline result with all supported LLM environment variables unset:
 
 ```text
-396 passed in 15.58s
+402 passed in 11.38s
 exit 0
 ```
 
-This is 29 tests above the accepted 367-test baseline.
+This is 35 tests above the accepted 367-test baseline.
 
 ## 17. Build and Compile Result
 
@@ -374,7 +387,9 @@ P1-B has not started.
     "1f60ea3 feat(runtime): add structured run context and active skill state",
     "91ca180 feat(runtime): add tool call ledger and checkpoint contract",
     "d47378c feat(runtime): wire checkpointed tool lifecycle into agent runs",
-    "497743b docs(runtime): document P1-A state and checkpoint boundaries"
+    "497743b docs(runtime): document P1-A state and checkpoint boundaries",
+    "cf9c527 docs(runtime): record P1-A verification evidence",
+    "294e817 fix(runtime): harden checkpoint identity and sequencing"
   ],
   "capabilities": {
     "run_context": "IMPLEMENTED_AND_VERIFIED",
@@ -395,9 +410,9 @@ P1-B has not started.
     "isolation_level": "HARDENED_PROCESS"
   },
   "verification": {
-    "p1a_focused": "29 passed in 1.66s",
-    "p0_focused": "50 passed in 3.03s",
-    "full_tests": "396 passed in 15.58s",
+    "p1a_focused": "35 passed in 1.47s",
+    "p0_focused": "50 passed in 2.30s",
+    "full_tests": "402 passed in 11.38s",
     "compileall": "PASS_EXIT_0",
     "build": "PASS_EXIT_0_SDIST_AND_WHEEL",
     "diff_check": "PASS_EXIT_0",
