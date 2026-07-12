@@ -70,6 +70,13 @@ Type /help for commands, /exit to quit.
 - Ctrl-D：等价于 `/exit`；
 - Ctrl-C：取消当前输入或当前轮，回到提示符；连续空输入不创建 Agent run。
 
+交互循环保持单线程、单轮同步执行。运行中键入的新文本由终端排队，不会修改正在执行的
+任务；用户必须用 Ctrl-C 取消后再重新输入。可选加载标准库 `readline` 支持行编辑与历史，
+残留 ANSI/控制字符在进入 Router、Trace 和 Conversation History 前清理。
+
+Workspace 在会话创建时固定。自然语言提到 sibling project 不会触发父目录扫描或隐式切换；
+应退出后在目标目录重启，或显式使用 `minicode --workspace <path>`。
+
 已有 `/summary`、`/review`、`/docs`、`/fix-pytest`、`/safe-shell` 继续交给
 RuntimeSession 的 SlashCommandRegistry 解析。已有 `minicode run`、`skills`、`memory`、
 `artifacts`、`commands`、`llm` 子命令保持兼容；本轮不把 one-shot `run` 改成默认流式输出。
@@ -123,11 +130,12 @@ CollaborationCoordinator 仍是最终的顺序门禁，PermissionBroker 仍是�
 交互 CLI 传入回调，`KimiAdapter` 使用 `stream: true` 并解析 OpenAI-compatible SSE：
 
 1. 忽略空行，解析 `data:` JSON，遇到 `[DONE]` 结束；
-2. 首个非空语义 delta 决定本次响应是文本还是 ToolCall；
-3. 文本响应逐段调用回调，同时在 Adapter 内聚合完整文本用于 `LLMResponse`、Trace 和 Memory；
-4. ToolCall 响应不输出模型内部决策文本，按 index 聚合 function name 和 arguments JSON；
-5. 同一响应混合文本和 ToolCall、参数 JSON 不完整、未知 Tool 或连接中断均作为
-   `LLMAdapterError`，不得执行半个 ToolCall；
+2. `content` delta 立即作为公开文本输出；若后续出现 ToolCall，该文本是公开操作前言，
+   不是 final answer，也不写入 `LLMResponse` 或 Trace；
+3. 纯文本响应在 Adapter 内聚合完整内容，用于 `LLMResponse`、Trace 和 Memory；
+4. ToolCall 按 index 聚合 function name 和 arguments JSON；`reasoning_content` 始终忽略；
+5. 只允许 `PREAMBLE -> TOOL -> DONE`：ToolCall 后继续输出文本、并行/畸形 ToolCall、
+   参数 JSON 不完整、未知 Tool 或连接中断均 fail closed，不得执行半个 ToolCall；
 6. FallbackLLM 在流开始前失败时可切换 RuleBasedLLM；已经向终端输出文本后发生错误时，
    不拼接另一个 provider 的回答，而是结束当前轮并显示脱敏错误，避免混合来源。
 
@@ -138,7 +146,7 @@ pytest 使用注入的 SSE transport/字节流，不访问真实网络。API Key
 
 Agent 增加 provider-neutral 的运行事件回调，仅传递可公开信息：
 
-- `text_delta`：最终回答文本片段；
+- `text_delta`：可公开的最终回答或 ToolCall 前言文本片段；
 - `tool_started`：Tool 名称和脱敏后的参数摘要；
 - `tool_finished`：成功/失败和压缩后的单行摘要；
 - `approval_requested`：风险级别、Tool 名称、原因和安全参数摘要；
