@@ -22,6 +22,11 @@ tool review, quality gates, or trace recording.
 - Ordered project-rule loading from `AGENTS.md`, `.minicode/instructions.md`,
   `MINICODE.md`, and `CLAUDE.md`, with independent provenance and authority
 - Explicit `RunState` plus separate session, run, step, model-call, and tool-call IDs
+- Structured per-run `RunContext` with one active Skill identity, ordered Skill
+  attempts, Agent steps, ToolCall lifecycle ledger, Artifact references, permission
+  summary, termination result, and checkpoint sequence
+- Versioned schema-v1 checkpoints in the existing workspace SQLite database at
+  auditable run, Skill, Tool-start/terminal, and run-terminal boundaries
 - Typed context pipeline: `ContextResolver` -> `ContextBudgeter` -> `PromptBuilder`
 - Slash commands such as `/summary`, `/fix-pytest`, `/review`, `/docs`
 - Query Loop + ToolUse agent runtime
@@ -117,6 +122,15 @@ flowchart LR
 Runtime boundaries:
 
 - `Runtime Session` owns workspace lifecycle and wires all services together.
+- `RunState` remains the sole authority for run status and execution identities;
+  `RunContext` composes it and owns the rest of one run's mutable state.
+- `ToolCallLedger` records `PROPOSED -> REJECTED` or
+  `PROPOSED -> READY -> STARTED -> SUCCEEDED|FAILED|CANCELLED`. A checkpointed
+  `STARTED` call without a terminal record is classified as `UNKNOWN_EFFECT` and
+  must not be retried automatically.
+- Checkpoints are best-effort durability evidence. They cannot restore an
+  Approval Grant or Execution Permit and do not provide resume, replay,
+  exactly-once Tool execution, or an atomic Tool/checkpoint transaction.
 - `Project Config` loads repository-level instructions before context building.
 - `Slash Commands` map repeatable commands such as `/fix-pytest` to natural-language tasks.
 - `Lifecycle Hooks` provide safe extension points; the MVP records hook events but does not execute arbitrary scripts.
@@ -805,6 +819,8 @@ safety checks, provider fallback, and a small pytest repair demo.
 - Explicit Kimi `length`, `content_filter`, or mode-incompatible finish reasons
   fail closed; partial public text never becomes a successful stored answer.
 - Conversation history is bounded and process-local; sessions cannot be resumed.
+- Runtime checkpoints can be written and inspected through the internal store,
+  but no CLI `resume`, automatic replay, or interrupted-Tool retry exists.
 - Turns are synchronous and do not support mid-run steering; `Ctrl-C` records a
   cancelled run and returns to the prompt.
 - Workspace scope is fixed for the session; MiniCode never auto-discovers or
