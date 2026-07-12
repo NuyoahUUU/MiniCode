@@ -113,4 +113,3 @@ def test_run_context_checkpoint_sequence_and_revision_are_monotonic(tmp_path):
     assert context.increment_checkpoint_sequence() == 2
     assert context.checkpoint_sequence == 2
     assert context.revision > starting_revision
-

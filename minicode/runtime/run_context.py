@@ -190,6 +190,13 @@ class RunContext:
         deadline_at: datetime | None = None,
         tool_calls: Any = None,
     ) -> "RunContext":
+        if tool_calls is None:
+            from minicode.runtime.tool_ledger import ToolCallLedger
+
+            tool_calls = ToolCallLedger(
+                session_id=state.session_id,
+                run_id=state.run_id,
+            )
         return cls(
             state=state,
             task=task,
