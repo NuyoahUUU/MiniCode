@@ -25,8 +25,13 @@ tool review, quality gates, or trace recording.
 - Structured per-run `RunContext` with one active Skill identity, ordered Skill
   attempts, Agent steps, ToolCall lifecycle ledger, Artifact references, permission
   summary, termination result, and checkpoint sequence
-- Versioned schema-v1 checkpoints in the existing workspace SQLite database at
-  auditable run, Skill, Tool-start/terminal, and run-terminal boundaries
+- Versioned schema-v2 checkpoints, with explicit schema-v1 inspection support,
+  in the existing workspace SQLite database at auditable run, Skill,
+  Tool-start/terminal, and run-terminal boundaries
+- POSIX run-activity leases plus a read-only Recovery Gate that verifies the
+  checkpoint chain, Skill, Artifact, and caller-supplied task evidence
+- `minicode runs` inspection commands and deterministic, non-executable
+  continuation plans; actual resume and replay are not implemented
 - Typed context pipeline: `ContextResolver` -> `ContextBudgeter` -> `PromptBuilder`
 - Slash commands such as `/summary`, `/fix-pytest`, `/review`, `/docs`
 - Query Loop + ToolUse agent runtime
@@ -131,6 +136,18 @@ Runtime boundaries:
 - Checkpoints are best-effort durability evidence. They cannot restore an
   Approval Grant or Execution Permit and do not provide resume, replay,
   exactly-once Tool execution, or an atomic Tool/checkpoint transaction.
+- On POSIX, one `flock` lease is held for each normal Agent run. Recovery treats
+  a locked, identity-matched lease as `ACTIVE`, a safely acquired and held
+  inspection lock as `INACTIVE`, and missing, replaced, corrupt, symlinked, or
+  otherwise unverifiable lease evidence as `UNKNOWN`. Both `ACTIVE` and
+  `UNKNOWN` block plan generation.
+- The Recovery Gate is a read-only, time-point assessment. It uses SQLite
+  `mode=ro` plus `query_only`, does not call a model or Tool, and cannot issue a
+  Permit. A continuation plan has `executable=false`, creates no run, and must
+  never be described as resume, crash-safe recovery, or exactly-once execution.
+- On non-POSIX platforms normal Agent runs remain available, but reliable
+  activity recovery is unavailable: activity is `UNKNOWN` and no continuation
+  plan can be generated.
 - `Project Config` loads repository-level instructions before context building.
 - `Slash Commands` map repeatable commands such as `/fix-pytest` to natural-language tasks.
 - `Lifecycle Hooks` provide safe extension points; the MVP records hook events but does not execute arbitrary scripts.
@@ -250,6 +267,27 @@ minicode commands show /summary
 minicode artifacts list
 minicode memory list
 ```
+
+Inspect persisted recovery evidence without changing the source run:
+
+```bash
+minicode runs list --workspace .
+minicode runs inspect <run_id> --workspace . --json
+minicode runs inspect <run_id> --workspace . --task-file ./task.txt
+printf '%s' 'exact task bytes' | minicode runs plan <run_id> \
+  --workspace . --task-stdin --json
+```
+
+`--task-file` uses a bounded, descriptor-based no-follow read. `--task-stdin`
+avoids putting task text in shell arguments. Bytes are verified exactly: there
+is no trimming, newline conversion, Unicode normalization, or implicit CRLF
+conversion. A task that triggers redaction is deliberately recovery-incapable;
+MiniCode does not persist a digest of the raw sensitive task. `runs plan` only
+emits a deterministic data structure with `executable=false`. It does not call
+a model, execute a Tool, restore permission, or create a continuation run.
+
+See [Recovery assessment and planning](docs/recovery_assessment.md) for the
+capability matrix, dispositions, verification rules, and limitations.
 
 Slash-command form:
 
