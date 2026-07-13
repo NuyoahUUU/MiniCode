@@ -621,9 +621,11 @@ def test_agent_trace_records_policy_drift_rejection_category(tmp_path):
     rejected = [
         event
         for event in events
-        if event["event"] == "execution_authorization_rejected"
+        if event["event_type"] == "runtime.notice"
+        and event["payload"]["code"]
+        == "tool_executor.execution_authorization_rejected"
     ]
-    assert rejected[-1]["payload"]["reason"] == (
+    assert rejected[-1]["payload"]["outcome"] == (
         "execution_authorization_policy_mismatch"
     )
     assert "normalized_arguments" not in rejected[-1]["payload"]

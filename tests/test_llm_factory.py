@@ -187,9 +187,9 @@ def test_agent_trace_records_provider_metadata_without_key(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    llm_event = next(event for event in events if event["event"] == "llm_response")
+    llm_event = next(event for event in events if event["event_type"] == "model.completed")
 
-    assert llm_event["payload"]["response"]["provider"] == "rule_based"
+    assert llm_event["payload"]["provider"] == "rule_based"
     assert "api_key" not in json.dumps(events).lower()
 
 

@@ -14,6 +14,7 @@ from minicode.repair.pytest_analyzer import PytestFailureAnalyzer
 from minicode.runtime.checkpoints import CheckpointBoundary
 from minicode.runtime.tool_ledger import RecoveryState, ToolCallStatus
 from minicode.tools.file_tools import ListFilesTool
+from minicode.trace.schema import TraceEventType
 
 
 class SequenceLLM(BaseLLM):
@@ -149,7 +150,7 @@ def test_rule_based_run_writes_auditable_checkpoint_boundaries(tmp_path):
         for item in agent.last_run_context.tool_calls.records
     )
     checkpoint_events = [
-        event for event in _trace_events(agent) if event["event"] == "checkpoint_saved"
+        event for event in _trace_events(agent) if event["event_type"] == "checkpoint.created"
     ]
     assert checkpoint_events
     assert all("payload_json" not in event["payload"] for event in checkpoint_events)
@@ -444,7 +445,7 @@ def test_checkpoint_failure_is_degraded_and_does_not_change_run_result(tmp_path)
     assert result.checkpoint_degraded is True
     assert agent.last_run_context.checkpoint_degraded is True
     failed_events = [
-        event for event in _trace_events(agent) if event["event"] == "checkpoint_failed"
+        event for event in _trace_events(agent) if event["event_type"] == "checkpoint.failed"
     ]
     assert failed_events
     serialized = json.dumps(failed_events)
@@ -477,3 +478,66 @@ def test_loaded_checkpoint_never_restores_execution_permission(tmp_path):
     assert "ExecutionPermit" not in payload
     assert "ApprovalGrant" not in payload
     assert "permit_id" not in payload
+
+
+def test_run_started_checkpoint_survives_trace_projection_failure(
+    tmp_path,
+    monkeypatch,
+):
+    agent = Agent.create(tmp_path)
+    original_record = agent.trace.record
+
+    def fail_run_started(event_type, payload, **correlation):
+        if event_type is TraceEventType.RUN_STARTED:
+            raise RuntimeError("synthetic run Trace failure")
+        return original_record(event_type, payload, **correlation)
+
+    monkeypatch.setattr(agent.trace, "record", fail_run_started)
+
+    with pytest.raises(RuntimeError, match="synthetic run Trace failure"):
+        agent.run("hello", persist_memory=False)
+
+    boundaries = [
+        snapshot.boundary
+        for snapshot in agent.session.checkpoint_store.list_for_run(
+            agent.last_run_context.state.run_id
+        )
+    ]
+    assert CheckpointBoundary.RUN_STARTED in boundaries
+
+
+def test_tool_proposed_checkpoint_survives_trace_projection_failure(
+    tmp_path,
+    monkeypatch,
+):
+    agent = Agent.create(tmp_path)
+    agent.llm = SequenceLLM(
+        [
+            LLMResponse(
+                thought="list once",
+                tool_call=ToolCall(name="list_files", arguments={"path": "."}),
+            )
+        ]
+    )
+    original_projection = agent.trace.record_projection
+    failed = False
+
+    def fail_tool_proposed(projection):
+        nonlocal failed
+        if not failed and projection.event_type is TraceEventType.TOOL_PROPOSED:
+            failed = True
+            raise RuntimeError("synthetic Tool Trace failure")
+        return original_projection(projection)
+
+    monkeypatch.setattr(agent.trace, "record_projection", fail_tool_proposed)
+
+    with pytest.raises(RuntimeError, match="synthetic Tool Trace failure"):
+        agent.run("summarize this repo", persist_memory=False)
+
+    boundaries = [
+        snapshot.boundary
+        for snapshot in agent.session.checkpoint_store.list_for_run(
+            agent.last_run_context.state.run_id
+        )
+    ]
+    assert CheckpointBoundary.TOOL_PROPOSED in boundaries

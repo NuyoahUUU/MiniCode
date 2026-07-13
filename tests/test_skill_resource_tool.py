@@ -227,8 +227,13 @@ def test_successful_resource_tool_records_linked_trace_identity(tmp_path):
         json.loads(line)
         for line in trace.path.read_text(encoding="utf-8").splitlines()
     ]
-    loaded = next(item for item in events if item["event"] == "skill_resource_loaded")
-    assert loaded["payload"]["step_id"] == "step_resource"
-    assert loaded["payload"]["model_call_id"] == "model_resource"
-    assert loaded["payload"]["tool_call_id"] == "tool_resource"
-    assert loaded["payload"]["relative_path"] == "references/guide.md"
+    loaded = next(
+        item
+        for item in events
+        if item["event_type"] == "runtime.notice"
+        and item["payload"]["code"] == "tool_executor.skill_resource_loaded"
+    )
+    assert loaded["step_id"] == "step_resource"
+    assert loaded["model_call_id"] == "model_resource"
+    assert loaded["tool_call_id"] == "tool_resource"
+    assert outcome.result.data["relative_path"] == "references/guide.md"

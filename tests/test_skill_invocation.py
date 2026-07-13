@@ -167,12 +167,13 @@ def test_agent_manual_invocation_skips_discovery_and_injects_skill(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    manual = next(item for item in events if item["event"] == "manual_skill_invocation")
-    assert manual["payload"]["original_input"].startswith("/skill manual-skill")
-    assert manual["payload"]["normalized_task"] == "review this change"
-    discovery = next(item for item in events if item["event"] == "skill_discovery")
+    manual = next(item for item in events if item["event_type"] == "skill.selected")
+    assert manual["payload"]["name"] == "manual-skill"
+    assert manual["payload"]["selection_source"] == "manual"
+    discovery = next(item for item in events if item["event_type"] == "skill.discovered")
     assert discovery["payload"]["route_source"] == "manual"
-    assert discovery["payload"]["model_call_id"] is None
+    assert discovery["payload"]["router_model_call_id"] is None
+    assert discovery["model_call_id"] is None
 
 
 def test_agent_manual_resource_read_still_uses_tool_pipeline(tmp_path):
@@ -192,7 +193,11 @@ def test_agent_manual_resource_read_still_uses_tool_pipeline(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    assert any(item["event"] == "skill_resource_loaded" for item in events)
+    assert any(
+        item["event_type"] == "runtime.notice"
+        and item["payload"]["code"] == "tool_executor.skill_resource_loaded"
+        for item in events
+    )
 
 
 def test_invalid_manual_invocation_records_failed_run_without_tool_execution(tmp_path):

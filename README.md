@@ -54,6 +54,10 @@ tool review, quality gates, or trace recording.
   - `apply_patch`
 - Artifact-based context compression for large outputs
 - SQLite-backed trace metadata, artifacts, memory, skill metadata, and permission events
+- Strict typed Trace schema v2, authoritative runtime projections, and read-only
+  telemetry contract validation
+- Typed Eval evidence from `RunContext`, `ToolCallLedger`, and
+  `RecoveryAssessment`, bound to `minicode-runtime-contract-v1`
 - Keyword-search Memory System
 - Permission and Security review before tool execution
 - Unified `ExecutionSandbox` boundary for `run_command` and `run_tests`, with
@@ -133,6 +137,10 @@ Runtime boundaries:
   `PROPOSED -> READY -> STARTED -> SUCCEEDED|FAILED|CANCELLED`. A checkpointed
   `STARTED` call without a terminal record is classified as `UNKNOWN_EFFECT` and
   must not be retried automatically.
+- Trace is telemetry, not business authority. Skill Eval reads `RunContext`,
+  Tool Eval reads `ToolCallLedger`, Recovery Eval reads `RecoveryAssessment`,
+  and checkpoint truth remains in checkpoint snapshots. Trace validation only
+  checks that the typed projection is complete and correlated.
 - Checkpoints are best-effort durability evidence. They cannot restore an
   Approval Grant or Execution Permit and do not provide resume, replay,
   exactly-once Tool execution, or an atomic Tool/checkpoint transaction.
@@ -150,7 +158,9 @@ Runtime boundaries:
   plan can be generated.
 - `Project Config` loads repository-level instructions before context building.
 - `Slash Commands` map repeatable commands such as `/fix-pytest` to natural-language tasks.
-- `Lifecycle Hooks` provide safe extension points; the MVP records hook events but does not execute arbitrary scripts.
+- `Lifecycle Hooks` provide safe extension points and do not execute arbitrary
+  scripts. Typed telemetry records before/after Tool hook occurrence without
+  persisting raw hook payloads.
 - `Main Agent` remains the only executor. Collaboration stages enforce allowed
   tools and approval order before permission review; they are not independent
   workers or a multi-agent runtime.
@@ -234,7 +244,7 @@ minicode --workspace ../OtherProject
 ```
 
 One interactive RuntimeSession appends all of its turns to the same JSONL Trace
-file; each turn still has its own SQLite run id in the event payload.
+file; each turn still has its own run ID in the typed event envelope.
 
 Example:
 
@@ -310,6 +320,7 @@ minicode/context        Context Compression / artifact cache
 minicode/collaboration  Centralized collaboration planning prototype
 minicode/security       Permission & Security
 minicode/trace          JSONL Trace
+minicode/eval           Typed offline-Eval evidence contracts (no runner yet)
 ```
 
 See [docs/project_structure.md](docs/project_structure.md) for the mapping from resume bullets to code modules.
@@ -360,8 +371,8 @@ minicode run "fix failing pytest" --yes
 The `fix_pytest` skill performs:
 
 1. `run_tests` to capture pytest failure output
-2. `PytestFailureAnalyzer` to create structured failure reports and record a
-   `pytest_failure_analyzed` trace event
+2. `PytestFailureAnalyzer` to create structured failure reports in the
+   authoritative Tool result
 3. context compression for the failing log while retaining failure reports in
    structured tool-result data
 4. `list_files`, then `read_file` for the reported candidate test file
@@ -494,8 +505,9 @@ procedural Memory is retrieved or written, and the model receives `tools=[]`.
 
 For a selected Skill, effective callable tools are the intersection of the
 Skill's declared `tools` and the registered Tool names. Collaboration stages may
-further narrow that set but cannot add undeclared tools. Trace records declared,
-authorized, and unavailable names in `skill_tool_authorization`.
+further narrow that set but cannot add undeclared tools. `RunContext` retains the
+declared Skill ceiling; typed `skill.loaded` telemetry records only the effective
+registered Tool names.
 
 CLI:
 
@@ -507,9 +519,9 @@ minicode skills route "帮我审查这次改动"
 ```
 
 `minicode skills route` remains a deterministic lexical diagnostic command; it
-does not call Kimi. Trace records `skill_discovery` with `route_source`, compact
-catalog, selected name, and a sanitized fallback reason, followed by the existing
-`skill_selected` and `skill_tool_authorization` events.
+does not call Kimi. Agent Trace records typed `skill.discovered`,
+`skill.selected`, and, when applicable, `skill.loaded` events. Discovery stores
+bounded candidates and a sanitized fallback reason, not the task or full catalog.
 
 ### Skill resources and explicit invocation
 
@@ -532,8 +544,10 @@ Runtime:
 `disable-model-invocation: true` still permits this explicit path, while
 `user-invocable: false` rejects it. A manual route records `route_source=manual`
 and then uses the normal Tool ceiling, Collaboration, Permission, SecurityPolicy,
-Context, Trace, verification, and Memory rules. Successful resource reads record
-`skill_resource_loaded` with linked run/step/model/tool identities and provenance.
+Context, Trace, verification, and Memory rules. Successful resource reads keep
+provenance in the Tool result and emit a bounded `runtime.notice` correlated by
+run/step/model/ToolCall identity; resource content and paths are not copied into
+Trace.
 
 When three equivalent read-only observations trigger the no-progress guard, the
 runtime may perform one reroute attempt if a Skill is active, at least one loop
@@ -586,7 +600,9 @@ minicode run "/summary"
 minicode run "/fix-pytest" --yes
 ```
 
-Trace records `runtime_session` and `slash_command_resolved` when applicable.
+Trace does not persist slash-command input or resolved task text. `run.started`
+identifies the run, and `skill.selected.selection_source=slash_command` records
+the safe routing fact when a slash command activates a Skill.
 
 ## Memory System
 
@@ -628,7 +644,9 @@ minicode memory delete <memory_id>
 python -m minicode run "summarize this repo" --no-memory
 ```
 
-Trace records `memories_retrieved` and `memories_written`.
+Memory IDs and bodies are not copied into Trace. Retrieval and writes remain
+authoritative in the Agent result and Memory store; `context.built` records only
+section counts and estimated tokens.
 
 ## Context Compression
 
@@ -657,9 +675,9 @@ minicode artifacts list
 minicode artifacts show <artifact_id>
 ```
 
-Trace records `raw_output_artifact_id`, `compressed_observation`, included and
-dropped observation step indexes, the final context size, and whether the
-context budget truncated any section.
+Typed `context.compacted` records only the Artifact ID, Tool name, revision, and
+size counts. `context.built` records estimated tokens, section counts, dropped
+section count, and truncation. It never stores compressed observation text.
 
 ## Permission & Security
 
@@ -797,24 +815,24 @@ for the threat model, capability matrix, flows, and residual risks.
 
 If file content includes common prompt-injection text such as "ignore previous instructions", MiniCode marks the observation as untrusted data.
 
-Trace and SQLite both record `permission_events`.
+SQLite stores the detailed permission audit. Trace emits typed
+`permission.requested`, `permission.granted`, or `permission.denied` projections
+with correlation IDs, but never persists Grants or Permits.
 
 ## Trace Example
 
-Each run creates JSONL trace events under `.minicode/traces/`:
+Each run creates strict schema-v2 JSONL events under `.minicode/traces/`.
+Payloads are selected by the `event_type` discriminator and reject extra fields:
 
 ```json
-{"event":"runtime_session","payload":{"session":{"project_name":"MiniCode","slash_commands":["/docs","/fix-pytest","/review","/safe-shell","/summary"]}}}
-{"event":"slash_command_resolved","payload":{"input":"/summary","resolved_task":"summarize this repo"}}
-{"event":"skill_discovery","payload":{"route_source":"model","selected_skill":"fix_pytest","catalog":[{"name":"fix_pytest","scenario":"Use when ...","permission":"workspace_command"}]}}
-{"event":"skill_selected","payload":{"selected_skill":"fix_pytest","skill_score":0.0,"route_source":"model"}}
-{"event":"memories_retrieved","payload":{"retrieved_memories":[]}}
-{"event":"approval_granted","payload":{"grant_id":"grant_...","tool_call_id":"tool_...","isolation_level":"HARDENED_PROCESS","degraded":true}}
-{"event":"permission_events","payload":{"events":[{"tool_name":"run_tests","permission_level":"CODE_EXECUTION","allowed":true,"approved":true}]}}
-{"event":"tool_result","payload":{"raw_output_artifact_id":"art_...","compressed_observation":"[compressed observation] ..."}}
-{"event":"memories_written","payload":{"written_memories":[{"memory_type":"procedural","title":"fix_pytest: successful workflow"}]}}
-{"event":"run_finished","payload":{"success":true}}
+{"schema_version":2,"event_id":"event_...","event_sequence":1,"session_id":"sess_...","run_id":"run_...","event_type":"run.started","timestamp":"2026-07-14T00:00:00Z","step_id":null,"model_call_id":null,"tool_call_id":null,"duration_ms":null,"payload":{"max_steps":10,"provider":"rule_based","model":"rule-based-v1","effective_isolation":"HARDENED_PROCESS","recovery_capable":true}}
+{"schema_version":2,"event_id":"event_...","event_sequence":8,"session_id":"sess_...","run_id":"run_...","event_type":"tool.proposed","timestamp":"2026-07-14T00:00:01Z","step_id":"step_...","model_call_id":"model_...","tool_call_id":"tool_...","duration_ms":null,"payload":{"tool_name":"run_tests","ledger_status":"PROPOSED","normalized_arguments_hash":"0000000000000000000000000000000000000000000000000000000000000000","sanitized_arguments_summary":"path='.'","permission_classification":"CODE_EXECUTION","risk_classification":null,"side_effect_class":"CODE_EXECUTION"}}
+{"schema_version":2,"event_id":"event_...","event_sequence":20,"session_id":"sess_...","run_id":"run_...","event_type":"run.completed","timestamp":"2026-07-14T00:00:02Z","step_id":null,"model_call_id":null,"tool_call_id":null,"duration_ms":null,"payload":{"status":"SUCCEEDED","termination_code":"completed","step_count":4,"tool_call_count":4,"checkpoint_count":14,"artifact_count":1,"final_answer_present":true}}
 ```
+
+See [P1-C1 Observability Foundation](P1C1_OBSERVABILITY_FOUNDATION.md) for the
+typed event families, authority matrix, sensitive-field policy, Eval evidence
+API, validation rules, and the explicit C2 boundary.
 
 ## Makefile
 
@@ -866,6 +884,9 @@ safety checks, provider fallback, and a small pytest repair demo.
 - Streaming has no token/cost ledger and ToolCalls are not executed in parallel;
   extra provider proposals are not queued or executed.
 - Patch generation is limited to a known safe search/replace pattern.
+- P1-C1 exposes typed evidence and telemetry validation only. The deterministic
+  datasets, metrics, report, and regression Gate belong to P1-C2; there is no
+  Dashboard, Trace browser, online Eval, real-Provider Gate, or LLM judge.
 - Memory search uses simple keywords instead of embeddings.
 - The current execution backend is process hardening, not an OS/container
   sandbox. It does not enforce network denial or a read-only host filesystem;

@@ -10,6 +10,11 @@ from minicode.security.models import RiskAssessment
 from minicode.security.policy import SecurityPolicy
 from minicode.tools.registry import ToolRegistry
 from minicode.trace.logger import JSONLTraceLogger
+from minicode.trace.schema import (
+    PermissionDeniedPayload,
+    PermissionGrantedPayload,
+    TraceEventType,
+)
 
 
 @dataclass
@@ -58,15 +63,31 @@ class PermissionBroker:
             ),
         )
         event_payload = event.model_dump(mode="json")
-        self.trace.record(
-            "permission_events",
-            {
-                "step": step,
-                "step_id": step_id,
-                "model_call_id": model_call_id,
-                "tool_call_id": tool_call_id,
-                "parent_call_id": parent_call_id,
-                "events": [event_payload],
-            },
-        )
+        del step, parent_call_id
+        if assessment.allowed:
+            self.trace.record(
+                TraceEventType.PERMISSION_GRANTED,
+                PermissionGrantedPayload(
+                    tool_name=tool_call.name,
+                    decision_code="allowed",
+                    risk_level=assessment.risk_level.value,
+                    approved=approved,
+                ),
+                step_id=step_id,
+                model_call_id=model_call_id,
+                tool_call_id=tool_call_id,
+            )
+        else:
+            self.trace.record(
+                TraceEventType.PERMISSION_DENIED,
+                PermissionDeniedPayload(
+                    tool_name=tool_call.name,
+                    decision_code="permission_denied",
+                    risk_level=assessment.risk_level.value,
+                    approved=approved,
+                ),
+                step_id=step_id,
+                model_call_id=model_call_id,
+                tool_call_id=tool_call_id,
+            )
         return assessment, event_payload

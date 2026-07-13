@@ -9,6 +9,8 @@ from typer.testing import CliRunner
 
 from minicode.agent.loop import Agent
 from minicode.agent.models import LLMResponse, ToolCall
+from minicode.collaboration.coordinator import CollaborationCoordinator
+from minicode.collaboration.models import CollaborationPlan
 from minicode.cli import app
 from minicode.context.artifact_store import ArtifactStore
 from minicode.memory.store import MemoryStore, SQLiteStore
@@ -125,41 +127,32 @@ def test_minicode_fix_pytest_demo_closes_loop(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    assert any(event["event"] == "permission_events" for event in trace_events)
-    analyzed_events = [
-        event
-        for event in trace_events
-        if event["event"] == "pytest_failure_analyzed"
-    ]
-    assert analyzed_events[0]["payload"]["step"] == first_test_step.index
-    assert analyzed_events[0]["payload"]["tool_name"] == "run_tests"
-    assert analyzed_events[0]["payload"]["reports"] == (
-        first_test_step.tool_result.data["failure_reports"]
-    )
+    assert any(event["event_type"] == "permission.granted" for event in trace_events)
     assert any(
-        event["event"] == "tool_result"
-        and event["payload"].get("raw_output_artifact_id")
+        event["event_type"] == "context.compacted"
         for event in trace_events
     )
     stage_events = [
         event
         for event in trace_events
-        if event["event"] == "collaboration_stage_reviewed"
+        if event["event_type"] == "runtime.notice"
+        and event["payload"]["code"]
+        == "tool_executor.collaboration_stage_reviewed"
     ]
     assert stage_events
-    assert all(event["payload"]["decision"]["allowed"] for event in stage_events)
-    gate_event = next(
-        event
-        for event in trace_events
-        if event["event"] == "collaboration_quality_gates"
+    assert all(event["payload"]["outcome"] == "allowed" for event in stage_events)
+    gates = CollaborationCoordinator().evaluate_quality_gates(
+        plan=CollaborationPlan.model_validate(result.collaboration_plan),
+        steps=result.steps,
+        approved=True,
     )
-    assert [gate["gate_id"] for gate in gate_event["payload"]["gates"]] == [
+    assert [gate.gate_id for gate in gates] == [
         "initial_pytest_failure",
         "patch_preview_before_write",
         "workspace_write_approved",
         "final_pytest_passed",
     ]
-    assert all(gate["passed"] for gate in gate_event["payload"]["gates"])
+    assert all(gate.passed for gate in gates)
 
 
 def test_rule_based_interactive_approval_closes_pytest_repair_loop(tmp_path):
@@ -253,9 +246,11 @@ def test_fix_pytest_missing_verification_is_not_success(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    finished = [event for event in trace_events if event["event"] == "run_finished"]
-    assert finished[-1]["payload"]["success"] is False
-    assert finished[-1]["payload"]["failure_reason"] == "critical_verification_missing"
+    finished = [event for event in trace_events if event["event_type"] == "run.failed"]
+    assert finished[-1]["payload"]["status"] == "FAILED"
+    assert finished[-1]["payload"]["termination_code"] == (
+        "critical_verification_missing"
+    )
 
     sqlite_store = SQLiteStore(workspace)
     sqlite_store.initialize()
@@ -286,9 +281,11 @@ def test_fix_pytest_stage_denial_blocks_tool_before_permission_review(tmp_path):
     decision = next(
         event
         for event in trace_events
-        if event["event"] == "collaboration_stage_reviewed"
+        if event["event_type"] == "runtime.notice"
+        and event["payload"]["code"]
+        == "tool_executor.collaboration_stage_reviewed"
     )
-    assert decision["payload"]["decision"]["allowed"] is False
+    assert decision["payload"]["outcome"] == "denied"
 
 
 def test_fix_pytest_without_source_candidate_only_reports_analysis(tmp_path):
@@ -326,12 +323,10 @@ def test_fix_pytest_without_source_candidate_only_reports_analysis(tmp_path):
     )
     assert result.written_memories == []
 
-    trace_events = [
-        json.loads(line)
-        for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
-    ]
     assert any(
-        event["event"] == "pytest_failure_analyzed" for event in trace_events
+        step.tool_result
+        and step.tool_result.data.get("failure_reports")
+        for step in result.steps
     )
 
     sqlite_store = SQLiteStore(workspace)
@@ -355,19 +350,13 @@ def test_fix_pytest_on_passing_suite_fails_initial_failure_gate(tmp_path):
     assert "initial pytest failure" in result.final_answer.lower()
     assert result.written_memories == []
 
-    trace_events = [
-        json.loads(line)
-        for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
-    ]
-    gate_event = next(
-        event
-        for event in trace_events
-        if event["event"] == "collaboration_quality_gates"
+    gates = CollaborationCoordinator().evaluate_quality_gates(
+        plan=CollaborationPlan.model_validate(result.collaboration_plan),
+        steps=result.steps,
+        approved=True,
     )
-    gates = {
-        gate["gate_id"]: gate for gate in gate_event["payload"]["gates"]
-    }
-    assert gates["initial_pytest_failure"]["passed"] is False
+    gates_by_id = {gate.gate_id: gate for gate in gates}
+    assert gates_by_id["initial_pytest_failure"].passed is False
 
     sqlite_store = SQLiteStore(workspace)
     sqlite_store.initialize()
@@ -427,13 +416,7 @@ def test_discount_demo_locates_source_without_generating_patch(tmp_path):
         "AssertionError"
     )
 
-    trace_events = [
-        json.loads(line)
-        for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
-    ]
-    assert any(
-        event["event"] == "pytest_failure_analyzed" for event in trace_events
-    )
+    assert first_test_result.data["failure_reports"]
 
     sqlite_store = SQLiteStore(workspace)
     sqlite_store.initialize()

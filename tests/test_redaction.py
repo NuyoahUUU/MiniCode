@@ -22,6 +22,7 @@ from minicode.security.redaction import Redactor
 from minicode.tools.base import BaseTool, ToolContext
 from minicode.agent.models import ToolCall
 from minicode.trace.logger import JSONLTraceLogger
+from minicode.trace.schema import RuntimeNoticePayload, TraceEventType
 
 
 SENTINEL = "sentinel_secret_value"
@@ -111,11 +112,13 @@ def test_trace_artifact_sqlite_and_memory_persist_only_redacted_values(tmp_path)
     )
     trace.bind_run("run_test")
     trace.record(
-        "secret_event",
-        {
-            "authorization": f"Bearer {SENTINEL}",
-            "nested": {"password": SENTINEL},
-        },
+        TraceEventType.RUNTIME_NOTICE,
+        RuntimeNoticePayload(
+            code="test.redaction",
+            sanitized_summary=(
+                f"Authorization: Bearer {SENTINEL}; password={SENTINEL}"
+            ),
+        ),
     )
     artifact_store = ArtifactStore(tmp_path, store, redactor=redactor)
     artifact = artifact_store.write_text(

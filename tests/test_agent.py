@@ -16,6 +16,7 @@ from minicode.llm.base import (
     SkillSelectionUnavailable,
 )
 from minicode.llm.factory import FallbackLLM
+from minicode.trace.schema import TraceEventType
 
 
 class CaptureLLM(BaseLLM):
@@ -343,25 +344,23 @@ def test_agent_summarize_repo_creates_trace_and_db(tmp_path):
         json.loads(line)
         for line in (tmp_path / result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    assert any(line["event"] == "tool_call" for line in trace_lines)
-    assert any(line["event"] == "skill_selected" for line in trace_lines)
-    assert any(line["event"] == "permission_events" for line in trace_lines)
-    assert any(line["event"] == "run_finished" for line in trace_lines)
-    run_started = next(line for line in trace_lines if line["event"] == "run_started")
-    available_tools = run_started["payload"]["available_tools"]
-    assert available_tools
-    assert all("metadata" in tool for tool in available_tools)
-    assert all("risk_profile" in tool["metadata"] for tool in available_tools)
+    assert any(line["event_type"] == "tool.proposed" for line in trace_lines)
+    assert any(line["event_type"] == "skill.selected" for line in trace_lines)
+    assert any(line["event_type"] == "permission.granted" for line in trace_lines)
+    assert any(line["event_type"] == "run.completed" for line in trace_lines)
+    run_started = next(line for line in trace_lines if line["event_type"] == "run.started")
+    assert run_started["payload"]["provider"]
+    assert run_started["payload"]["effective_isolation"] == "HARDENED_PROCESS"
     context_events = [
-        line for line in trace_lines if line["event"] == "context_built"
+        line for line in trace_lines if line["event_type"] == "context.built"
     ]
     assert context_events
     for event in context_events:
         payload = event["payload"]
-        assert "included_step_indexes" in payload
-        assert "dropped_step_indexes" in payload
+        assert payload["estimated_tokens"] >= 0
+        assert payload["section_count"] >= 0
         assert "truncated" in payload
-        assert payload["context_chars"] <= agent.context_builder.max_chars
+        assert "sections_by_type" in payload
 
     with sqlite3.connect(tmp_path / ".minicode" / "minicode.db") as conn:
         rows = conn.execute("SELECT status FROM trace_runs").fetchall()
@@ -385,9 +384,9 @@ def test_agent_marks_run_failed_when_max_steps_are_exhausted(tmp_path):
         json.loads(line)
         for line in (tmp_path / result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    finished = [line for line in trace_lines if line["event"] == "run_finished"]
-    assert finished[-1]["payload"]["success"] is False
-    assert finished[-1]["payload"]["failure_reason"] == "max_steps_exhausted"
+    finished = [line for line in trace_lines if line["event_type"] == "run.failed"]
+    assert finished[-1]["payload"]["status"] == "FAILED"
+    assert finished[-1]["payload"]["termination_code"] == "max_steps_exhausted"
 
     with sqlite3.connect(tmp_path / ".minicode" / "minicode.db") as conn:
         rows = conn.execute("SELECT status FROM trace_runs").fetchall()
@@ -416,14 +415,9 @@ def test_agent_stops_after_repeated_empty_workspace_searches(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    stopped = [line for line in trace_lines if line["event"] == "agent_loop_stopped"]
-    assert stopped[-1]["payload"]["tool_name"] == "grep_code"
-    assert stopped[-1]["payload"]["reason"] == "unchanged_observation"
-    assert stopped[-1]["payload"]["prior_step"] == 1
-    assert stopped[-1]["payload"]["current_step"] == 4
-    finished = [line for line in trace_lines if line["event"] == "run_finished"]
+    finished = [line for line in trace_lines if line["event_type"] == "run.failed"]
     assert (
-        finished[-1]["payload"]["failure_reason"]
+        finished[-1]["payload"]["termination_code"]
         == "no_progress_unchanged_observation"
     )
 
@@ -461,13 +455,13 @@ def test_agent_reroutes_once_after_no_progress_and_continues(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    requested = [item for item in events if item["event"] == "skill_reroute_requested"]
-    selected = [item for item in events if item["event"] == "skill_reroute_selected"]
-    assert len(requested) == 1
-    assert len(selected) == 1
-    assert selected[0]["payload"]["previous_skill"] == "repo_summary"
-    assert selected[0]["payload"]["selected_skill"] == "code_review"
-    assert selected[0]["payload"]["model_call_id"].startswith("model_")
+    rerouted = [item for item in events if item["event_type"] == "skill.rerouted"]
+    assert len(rerouted) == 1
+    assert rerouted[0]["payload"]["previous_skill"] == "repo_summary"
+    assert rerouted[0]["payload"]["active_skill"] == "code_review"
+    assert rerouted[0]["payload"]["trigger_code"] == (
+        "no_progress_unchanged_observation"
+    )
 
 
 def test_agent_rejects_no_progress_reroute_without_a_new_skill(tmp_path):
@@ -485,9 +479,11 @@ def test_agent_rejects_no_progress_reroute_without_a_new_skill(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    assert len([item for item in events if item["event"] == "skill_reroute_requested"]) == 1
-    assert len([item for item in events if item["event"] == "skill_reroute_rejected"]) == 1
-    assert not [item for item in events if item["event"] == "skill_reroute_selected"]
+    assert not [item for item in events if item["event_type"] == "skill.rerouted"]
+    terminal = next(item for item in events if item["event_type"] == "run.failed")
+    assert terminal["payload"]["termination_code"] == (
+        "no_progress_unchanged_observation"
+    )
 
 
 def test_agent_records_keyboard_interrupt_as_cancelled(tmp_path):
@@ -501,7 +497,7 @@ def test_agent_records_keyboard_interrupt_as_cancelled(tmp_path):
         json.loads(line)
         for line in agent.trace.path.read_text(encoding="utf-8").splitlines()
     ]
-    cancelled = [line for line in trace_lines if line["event"] == "run_cancelled"]
+    cancelled = [line for line in trace_lines if line["event_type"] == "run.cancelled"]
     assert len(cancelled) == 1
 
     with sqlite3.connect(tmp_path / ".minicode" / "minicode.db") as conn:
@@ -523,11 +519,10 @@ def test_agent_cancels_run_interrupted_during_skill_routing(tmp_path):
 
     assert agent.trace.path.exists()
     events = [
-        json.loads(line)["event"]
+        json.loads(line)["event_type"]
         for line in agent.trace.path.read_text(encoding="utf-8").splitlines()
     ]
-    assert "run_cancelled" in events
-    assert "run_finished" in events
+    assert "run.cancelled" in events
     with sqlite3.connect(tmp_path / ".minicode" / "minicode.db") as conn:
         rows = conn.execute(
             "SELECT status, finished_at FROM trace_runs"
@@ -547,9 +542,11 @@ def test_agent_marks_early_skill_discovery_error_as_failed(tmp_path):
         json.loads(line)
         for line in agent.trace.path.read_text(encoding="utf-8").splitlines()
     ]
-    failed = [event for event in events if event["event"] == "run_failed"]
+    failed = [event for event in events if event["event_type"] == "run.failed"]
     assert len(failed) == 1
-    assert "skill discovery setup failed" in failed[0]["payload"]["error"]
+    assert "skill discovery setup failed" in (
+        failed[0]["payload"]["sanitized_error_summary"]
+    )
     with sqlite3.connect(tmp_path / ".minicode" / "minicode.db") as conn:
         rows = conn.execute(
             "SELECT status, finished_at FROM trace_runs"
@@ -566,10 +563,10 @@ def test_agent_removes_memory_when_cancelled_after_memory_write(
     agent.llm = OneToolThenFinalLLM()
     original_record = agent.trace.record
 
-    def interrupt_after_memory_write(event_type, payload):
-        if event_type == "memories_written":
+    def interrupt_after_memory_write(event_type, payload, **correlation):
+        if event_type is TraceEventType.RUN_COMPLETED:
             raise KeyboardInterrupt
-        original_record(event_type, payload)
+        return original_record(event_type, payload, **correlation)
 
     monkeypatch.setattr(agent.trace, "record", interrupt_after_memory_write)
 
@@ -591,10 +588,10 @@ def test_agent_removes_memory_when_failure_occurs_after_memory_write(
     agent.llm = OneToolThenFinalLLM()
     original_record = agent.trace.record
 
-    def fail_after_memory_write(event_type, payload):
-        if event_type == "memories_written":
+    def fail_after_memory_write(event_type, payload, **correlation):
+        if event_type is TraceEventType.RUN_COMPLETED:
             raise RuntimeError("trace write failed")
-        original_record(event_type, payload)
+        return original_record(event_type, payload, **correlation)
 
     monkeypatch.setattr(agent.trace, "record", fail_after_memory_write)
 
@@ -686,9 +683,10 @@ def test_agent_model_selection_expands_only_selected_skill(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    discovery = next(event for event in events if event["event"] == "skill_discovery")
+    discovery = next(event for event in events if event["event_type"] == "skill.discovered")
+    selected = next(event for event in events if event["event_type"] == "skill.selected")
     assert discovery["payload"]["route_source"] == "model"
-    assert discovery["payload"]["selected_skill"] == "repo_summary"
+    assert selected["payload"]["name"] == "repo_summary"
 
 
 def test_agent_model_no_match_continues_normal_no_tool_conversation(tmp_path):
@@ -710,9 +708,10 @@ def test_agent_model_no_match_continues_normal_no_tool_conversation(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    discovery = next(event for event in events if event["event"] == "skill_discovery")
+    discovery = next(event for event in events if event["event_type"] == "skill.discovered")
     assert discovery["payload"]["route_source"] == "model_no_match"
-    assert discovery["payload"]["selected_skill"] is None
+    selected = next(event for event in events if event["event_type"] == "skill.selected")
+    assert selected["payload"]["name"] is None
 
 
 def test_agent_invalid_model_skill_fails_closed_and_records_trace(tmp_path):
@@ -733,9 +732,10 @@ def test_agent_invalid_model_skill_fails_closed_and_records_trace(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    discovery = next(event for event in events if event["event"] == "skill_discovery")
+    discovery = next(event for event in events if event["event_type"] == "skill.discovered")
     assert discovery["payload"]["route_source"] == "model_invalid"
-    assert discovery["payload"]["selected_skill"] is None
+    selected = next(event for event in events if event["event_type"] == "skill.selected")
+    assert selected["payload"]["name"] is None
 
 
 def test_agent_fallback_llm_invalid_selection_fails_closed_without_lexical_route(
@@ -761,9 +761,10 @@ def test_agent_fallback_llm_invalid_selection_fails_closed_without_lexical_route
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    discovery = next(event for event in events if event["event"] == "skill_discovery")
+    discovery = next(event for event in events if event["event_type"] == "skill.discovered")
     assert discovery["payload"]["route_source"] == "model_invalid"
-    assert discovery["payload"]["selected_skill"] is None
+    selected = next(event for event in events if event["event_type"] == "skill.selected")
+    assert selected["payload"]["name"] is None
     assert (
         discovery["payload"]["fallback_reason"]
         == "Model Skill selection response was invalid."
@@ -786,7 +787,7 @@ def test_agent_unavailable_model_selection_records_lexical_fallback(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    discovery = next(event for event in events if event["event"] == "skill_discovery")
+    discovery = next(event for event in events if event["event_type"] == "skill.discovered")
     assert discovery["payload"]["route_source"] == "lexical_fallback"
     assert (
         discovery["payload"]["fallback_reason"]
@@ -849,15 +850,12 @@ def test_agent_rejects_coercible_tool_arguments_before_review(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    rejected = [event for event in events if event["event"] == "tool_call_rejected"]
+    rejected = [event for event in events if event["event_type"] == "tool.rejected"]
     assert rejected[-1]["payload"]["tool_name"] == "read_file"
-    assert rejected[-1]["payload"]["invalid_fields"] == ["max_chars"]
-    assert set(rejected[-1]["payload"]) == {
-        "step",
-        "tool_name",
-        "invalid_fields",
-        "reason",
-    }
+    assert rejected[-1]["payload"]["error_code"] == (
+        "strict_schema_validation_failed"
+    )
+    assert "max_chars" in rejected[-1]["payload"]["sanitized_error_summary"]
 
 
 def test_agent_final_tool_failure_cannot_be_overridden_by_final_answer(tmp_path):
@@ -876,8 +874,8 @@ def test_agent_final_tool_failure_cannot_be_overridden_by_final_answer(tmp_path)
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    finished = [event for event in events if event["event"] == "run_finished"]
-    assert finished[-1]["payload"]["failure_reason"] == "tool_execution_failed"
+    finished = [event for event in events if event["event_type"] == "run.failed"]
+    assert finished[-1]["payload"]["termination_code"] == "tool_execution_failed"
 
 
 def test_agent_stops_after_repeated_identical_read_failures(tmp_path):
@@ -983,9 +981,9 @@ def test_permission_denial_takes_precedence_over_max_steps(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    finished = [event for event in events if event["event"] == "run_finished"]
-    assert finished[-1]["payload"]["failure_reason"] == "permission_denied"
-    assert not [event for event in events if event["event"].startswith("skill_reroute_")]
+    finished = [event for event in events if event["event_type"] == "run.failed"]
+    assert finished[-1]["payload"]["termination_code"] == "permission_denied"
+    assert not [event for event in events if event["event_type"] == "skill.rerouted"]
 
 
 def test_fix_pytest_permission_denial_takes_precedence_over_passing_tests():
@@ -1069,5 +1067,5 @@ def test_rule_based_safe_shell_reports_permission_denial(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    finished = [event for event in events if event["event"] == "run_finished"]
-    assert finished[-1]["payload"]["failure_reason"] == "permission_denied"
+    finished = [event for event in events if event["event_type"] == "run.failed"]
+    assert finished[-1]["payload"]["termination_code"] == "permission_denied"

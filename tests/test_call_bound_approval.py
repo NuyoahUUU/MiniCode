@@ -315,26 +315,19 @@ def test_auto_approval_issues_distinct_bound_grants_per_tool_call(tmp_path):
         json.loads(line)
         for line in Path(result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    grants = [event for event in events if event["event"] == "approval_granted"]
-    permits = [
-        event for event in events if event["event"] == "execution_permit_issued"
-    ]
+    grants = [event for event in events if event["event_type"] == "permission.granted"]
+    permits = [event for event in events if "permit_id" in json.dumps(event)]
     assert len(grants) == 2
-    assert len(permits) == 2
-    assert len({event["payload"]["grant_id"] for event in grants}) == 2
-    assert len({event["payload"]["permit_id"] for event in permits}) == 2
-    assert {
-        event["payload"]["approval_origin"] for event in grants
-    } == {"cli_auto_yes"}
-    assert {
-        event["payload"]["approval_origin"] for event in permits
-    } == {"cli_auto_yes"}
-    assert {
-        event["payload"]["tool_call_id"] for event in grants
-    } == {step.tool_call_id for step in result.steps}
-    assert {
-        event["payload"]["tool_call_id"] for event in permits
-    } == {step.tool_call_id for step in result.steps}
+    assert permits == []
+    assert {event["tool_call_id"] for event in grants} == {
+        step.tool_call_id for step in result.steps
+    }
+    assert agent.last_run_context is not None
+    assert all(
+        record.approval_had_grant and record.execution_had_permit
+        for record in agent.last_run_context.tool_calls.records
+    )
+    assert "grant_id" not in json.dumps(events)
 
 
 def test_approval_callback_receives_redacted_arguments_summary(tmp_path):

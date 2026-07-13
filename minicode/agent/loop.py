@@ -25,6 +25,7 @@ from minicode.context.prompt_builder import PromptBuilder
 from minicode.context.resolver import ContextResolver
 from minicode.llm.base import BaseLLM
 from minicode.llm.resolver import SingleModelResolver
+from minicode.execution.models import IsolationLevel
 from minicode.prompts.provider import BaseSystemPromptProvider
 from minicode.memory.extractor import MemoryExtractor
 from minicode.memory.store import MemoryStore, SQLiteStore
@@ -53,6 +54,22 @@ from minicode.skills.invocation import (
 )
 from minicode.tools.registry import ToolCallValidationError, ToolRegistry
 from minicode.trace.logger import JSONLTraceLogger
+from minicode.trace.projection import (
+    project_context_built,
+    project_context_compacted,
+    project_model_completed,
+    project_model_started,
+    project_run_terminal,
+    project_skill_discovery,
+    project_skill_loaded,
+    project_skill_rerouted,
+    project_skill_selected,
+)
+from minicode.trace.schema import (
+    RunStartedPayload,
+    RuntimeNoticePayload,
+    TraceEventType,
+)
 
 DEFAULT_MAX_STEPS = 10
 
@@ -164,16 +181,18 @@ class Agent:
             run_lease = self.session.run_lease_manager.acquire(run_id)
         except RunLeaseAcquireError as exc:
             try:
-                self.trace.record(
-                    "run_lease_acquire_failed",
-                    {
-                        "run_id": run_id,
-                        "error_code": exc.code,
-                        "model_called": False,
-                        "tool_called": False,
-                        "run_started_checkpoint_written": False,
-                    },
+                safe_error = str(
+                    self.session.redactor.redact_text(str(exc)).sanitized
                 )
+                run_state.start()
+                run_context.terminate(
+                    success=False,
+                    status=RunStatus.FAILED,
+                    reason_code=exc.code,
+                    sanitized_reason=safe_error,
+                    final_answer_present=False,
+                )
+                self.trace.record_projection(project_run_terminal(run_context))
             finally:
                 self.store.finish_run(run_id, status="failed")
             raise
@@ -194,14 +213,12 @@ class Agent:
                 )
                 try:
                     self.trace.record(
-                        "run_lease_release_failed",
-                        {
-                            "run_id": run_id,
-                            "error_category": type(exc).__name__,
-                            "sanitized_error": safe_error,
-                            "affects_run_status": False,
-                            "affects_tool_status": False,
-                        },
+                        TraceEventType.RUNTIME_NOTICE,
+                        RuntimeNoticePayload(
+                            code="run.lease_release_failed",
+                            outcome=type(exc).__name__,
+                            sanitized_summary=safe_error,
+                        ),
                     )
                 except Exception:
                     pass
@@ -214,35 +231,31 @@ class Agent:
                 context=run_context,
                 checkpoints=checkpoint_service,
                 redactor=self.session.redactor,
+                trace=self.trace,
             )
-            checkpoint_service.checkpoint(
-                run_context,
-                CheckpointBoundary.RUN_STARTED,
-            )
+            try:
+                self.trace.record(
+                    TraceEventType.RUN_STARTED,
+                    RunStartedPayload(
+                        max_steps=run_context.max_steps,
+                        provider=getattr(
+                            self.llm,
+                            "provider_name",
+                            type(self.llm).__name__,
+                        ),
+                        model=getattr(self.llm, "model_name", None),
+                        effective_isolation=IsolationLevel.HARDENED_PROCESS.value,
+                        recovery_capable=run_lease.evidence.recovery_capable,
+                    ),
+                )
+            finally:
+                checkpoint_service.checkpoint(
+                    run_context,
+                    CheckpointBoundary.RUN_STARTED,
+                )
             if manual_error is not None:
                 raise manual_error
-            if manual_resolution is not None:
-                self.trace.record(
-                    "manual_skill_invocation",
-                    {
-                        "run_id": run_id,
-                        "original_input": manual_resolution.invocation.original_input,
-                        "selected_skill": manual_resolution.invocation.skill_name,
-                        "normalized_task": manual_resolution.invocation.task,
-                        "route_source": "manual",
-                    },
-                )
-            if slash_command:
-                command, resolved_task = slash_command
-                self.trace.record(
-                    "slash_command_resolved",
-                    {
-                        "run_id": run_id,
-                        "input": original_task,
-                        "command": command.model_dump(),
-                        "resolved_task": resolved_task,
-                    },
-                )
+            del original_task
 
             skill_discovery = ProgressiveSkillDiscovery(
                 registry=self.skill_registry,
@@ -340,11 +353,24 @@ class Agent:
             collaboration_plan = activation["collaboration_plan"]
             collaboration_payload = activation["collaboration_payload"]
             retrieved_memories = activation["retrieved_memories"]
-            if run_context.active_skill is not None:
-                checkpoint_service.checkpoint(
-                    run_context,
-                    CheckpointBoundary.SKILL_ACTIVATED,
+            try:
+                self.trace.record_projection(project_skill_discovery(route_result))
+                self.trace.record_projection(
+                    project_skill_selected(run_context, route_result)
                 )
+                if run_context.active_skill is not None:
+                    self.trace.record_projection(
+                        project_skill_loaded(
+                            run_context,
+                            authorized_tool_names=authorized_skill_tools,
+                        )
+                    )
+            finally:
+                if run_context.active_skill is not None:
+                    checkpoint_service.checkpoint(
+                        run_context,
+                        CheckpointBoundary.SKILL_ACTIVATED,
+                    )
 
             def active_skill_name() -> str | None:
                 return (
@@ -361,24 +387,6 @@ class Agent:
             collaboration_denied = False
             permission_denied = False
             reroute_attempts = 0
-            initial_visible_names = (
-                self.collaboration_coordinator.visible_tool_names(
-                    collaboration_plan,
-                    collaboration_stage_index,
-                )
-            )
-            initial_callable_tools = [
-                spec
-                for spec in all_tool_specs
-                if str(spec["name"]) in initial_visible_names
-            ]
-            self.trace.record(
-                "runtime_session",
-                {
-                    "run_id": run_id,
-                    "session": self.session.state().model_dump(),
-                },
-            )
             for hook_event in self.session.hooks.emit(
                 "session_start",
                 {
@@ -387,69 +395,7 @@ class Agent:
                     "workspace": str(self.workspace),
                 },
             ):
-                self.trace.record("hook_event", hook_event)
-            self.trace.record(
-                "skill_discovery",
-                {
-                    "run_id": run_id,
-                    "model_call_id": route_result.router_model_call_id,
-                    "model_role": ModelRole.ROUTER.value,
-                    "route_source": route_result.route_source,
-                    "selected_skill": active_skill_name(),
-                    "fallback_reason": route_result.fallback_reason,
-                    "catalog": skill_catalog,
-                },
-            )
-            self.trace.record(
-                "skill_tool_authorization",
-                {
-                    "run_id": run_id,
-                    "selected_skill": active_skill_name(),
-                    "declared_tools": declared_skill_tools,
-                    "authorized_tools": authorized_skill_tools,
-                    "unavailable_tools": unavailable_skill_tools,
-                },
-            )
-            self.trace.record(
-                "collaboration_plan",
-                {
-                    "run_id": run_id,
-                    "plan": collaboration_payload,
-                },
-            )
-            self.trace.record(
-                "memories_retrieved",
-                {
-                    "run_id": run_id,
-                    "retrieved_memories": retrieved_memories,
-                },
-            )
-            self.trace.record(
-                "skill_selected",
-                {
-                    "run_id": run_id,
-                    "selected_skill": active_skill_name(),
-                    "skill_score": route_result.skill_score,
-                    "route_source": route_result.route_source,
-                    "fallback_reason": route_result.fallback_reason,
-                    "candidate_skills": candidate_skills,
-                    "retrieved_memories": retrieved_memories,
-                },
-            )
-            self.trace.record(
-                "run_started",
-                {
-                    "run_id": run_id,
-                    "task": task,
-                    "workspace": str(self.workspace),
-                    "available_tools": initial_callable_tools,
-                    "tool_catalog": all_tool_specs,
-                    "selected_skill": active_skill_name(),
-                    "skill_score": route_result.skill_score,
-                    "route_source": route_result.route_source,
-                    "candidate_skills": candidate_skills,
-                },
-            )
+                del hook_event
         except KeyboardInterrupt:
             try:
                 if run_state.status is RunStatus.RUNNING:
@@ -466,6 +412,7 @@ class Agent:
                     )
                 self._record_cancelled_run(
                     run_id=run_id,
+                    run_context=run_context,
                     written_memories=written_memories,
                     emit=emit,
                 )
@@ -493,6 +440,7 @@ class Agent:
                     )
                 self._record_failed_run(
                     run_id=run_id,
+                    run_context=run_context,
                     written_memories=written_memories,
                     error=exc,
                 )
@@ -576,24 +524,26 @@ class Agent:
                         "context_tokens": resolved_context.usage.total_tokens,
                     }
                 )
-                self.trace.record(
-                    "context_built",
-                    {
-                        "step": index,
-                        "step_id": step_identity.step_id,
-                        "model_call_id": step_identity.model_call_id,
-                        "retrieved_memory_ids": [
-                            memory["id"] for memory in retrieved_memories
-                        ],
-                        "included_step_indexes": included_step_indexes,
-                        "dropped_step_indexes": dropped_step_indexes,
-                        "truncated": context_truncated,
-                        "context_chars": len(model_request.runtime_context),
-                        "context_tokens": resolved_context.usage.total_tokens,
-                        "context_usage": resolved_context.usage.model_dump(),
-                    },
+                self.trace.record_projection(
+                    project_context_built(run_context, resolved_context)
                 )
                 model = SingleModelResolver(self.llm).resolve(ModelRole.EXECUTOR)
+                provider_name = getattr(
+                    self.llm,
+                    "provider_name",
+                    type(self.llm).__name__,
+                )
+                model_name = getattr(self.llm, "model_name", None)
+                self.trace.record_projection(
+                    project_model_started(
+                        run_context,
+                        resolved_context,
+                        provider=provider_name,
+                        model=model_name,
+                        role=ModelRole.EXECUTOR,
+                    )
+                )
+                model_started_ns = self.trace.clock.monotonic_ns()
                 if on_event is None:
                     response = model.next_model_response(
                         model_request,
@@ -610,16 +560,27 @@ class Agent:
                     )
                 response_metadata: dict[str, object] = {}
                 if response.provider is None:
-                    response_metadata["provider"] = getattr(
-                        self.llm,
-                        "provider_name",
-                        type(self.llm).__name__,
-                    )
-                llm_model = getattr(self.llm, "model_name", None)
-                if response.model is None and llm_model is not None:
-                    response_metadata["model"] = llm_model
+                    response_metadata["provider"] = provider_name
+                if response.model is None and model_name is not None:
+                    response_metadata["model"] = model_name
                 if response_metadata:
                     response = response.model_copy(update=response_metadata)
+                self.trace.record_projection(
+                    project_model_completed(
+                        run_context,
+                        resolved_context,
+                        response,
+                        role=ModelRole.EXECUTOR,
+                        duration_ms=max(
+                            (
+                                self.trace.clock.monotonic_ns()
+                                - model_started_ns
+                            )
+                            // 1_000_000,
+                            0,
+                        ),
+                    )
+                )
                 tool_call_id: str | None = None
                 if response.tool_call is not None:
                     tool_call_id = run_state.new_tool_call_id(
@@ -655,15 +616,6 @@ class Agent:
                         )
                         failure_reason = "invalid_tool_call"
                         final_answer = str(exc)
-                        self.trace.record(
-                            "tool_call_rejected",
-                            {
-                                "step": index,
-                                "tool_name": exc.tool_name,
-                                "invalid_fields": exc.invalid_fields,
-                                "reason": "strict_schema_validation_failed",
-                            },
-                        )
                         break
                     response = response.model_copy(
                         update={"tool_call": normalized_call}
@@ -688,16 +640,6 @@ class Agent:
                             is_executable=tool.is_executable,
                         ),
                     )
-                self.trace.record(
-                    "llm_response",
-                    {
-                        "step": index,
-                        "step_id": step_identity.step_id,
-                        "model_call_id": step_identity.model_call_id,
-                        "response": response.model_dump(),
-                    },
-                )
-
                 if response.final_answer:
                     final_answer = response.final_answer
                     break
@@ -710,17 +652,6 @@ class Agent:
                     break
 
                 assert tool_call_id is not None
-                self.trace.record(
-                    "tool_call",
-                    {
-                        "step": index,
-                        "step_id": step_identity.step_id,
-                        "model_call_id": step_identity.model_call_id,
-                        "tool_call_id": tool_call_id,
-                        "parent_call_id": step_identity.model_call_id,
-                        "tool_call": response.tool_call.model_dump(),
-                    },
-                )
                 tool_execution_request = ToolExecutionRequest(
                     session_id=self.session.session_id,
                     run_id=run_id,
@@ -768,14 +699,6 @@ class Agent:
                             )
                         ]
                         result.data["failure_reports"] = failure_reports
-                        self.trace.record(
-                            "pytest_failure_analyzed",
-                            {
-                                "step": index,
-                                "tool_name": result.name,
-                                "reports": failure_reports,
-                            },
-                        )
                     result = self.context_compressor.compress(
                         response.tool_call,
                         result,
@@ -812,24 +735,25 @@ class Agent:
                                 ),
                             )
                         )
+                        self.trace.record_projection(
+                            project_context_compacted(
+                                run_context,
+                                tool_call_id=tool_call_id,
+                                tool_name=result.name,
+                                artifact_id=artifact.id,
+                                original_chars=int(result.data.get("raw_chars", 0)),
+                                stored_size_bytes=int(
+                                    artifact.metadata.get("stored_size_bytes", 0)
+                                ),
+                                observation_chars=len(
+                                    result.compressed_observation or result.content
+                                ),
+                            )
+                        )
                 except Exception:
                     tool_lifecycle.completed(tool_call_id, result)
                     raise
                 tool_lifecycle.completed(tool_call_id, result)
-                self.trace.record(
-                    "tool_result",
-                    {
-                        "step": index,
-                        "step_id": step_identity.step_id,
-                        "model_call_id": step_identity.model_call_id,
-                        "tool_call_id": tool_call_id,
-                        "parent_call_id": step_identity.model_call_id,
-                        "tool_result": result.model_dump(),
-                        "raw_output_artifact_id": result.raw_output_artifact_id,
-                        "compressed_observation": result.compressed_observation
-                        or result.content,
-                    },
-                )
                 emit(
                     "tool_finished",
                     tool_name=result.name,
@@ -860,19 +784,6 @@ class Agent:
                     )
                     if reroute_decision.allowed:
                         reroute_attempts += 1
-                        self.trace.record(
-                            "skill_reroute_requested",
-                            {
-                                "step": index,
-                                "step_id": step_identity.step_id,
-                                "previous_skill": active_skill_name(),
-                                "trigger": "no_progress_unchanged_observation",
-                                "reason": reroute_decision.reason,
-                                "excluded_skills": list(
-                                    run_context.attempted_skills
-                                ),
-                            },
-                        )
                         latest_observation = (
                             result.compressed_observation or result.content
                         )[:1200]
@@ -897,8 +808,10 @@ class Agent:
                             rerouted_skill is not None
                             and rerouted_skill not in run_context.attempted_skills
                         ):
-                            previous_skill = active_skill_name()
                             route_result = reroute_result
+                            self.trace.record_projection(
+                                project_skill_discovery(route_result)
+                            )
                             activation = activate_route(
                                 route_result,
                                 selected_at_step=index,
@@ -913,64 +826,35 @@ class Agent:
                             collaboration_payload = activation["collaboration_payload"]
                             retrieved_memories = activation["retrieved_memories"]
                             collaboration_stage_index = -1
-                            checkpoint_service.checkpoint(
-                                run_context,
-                                CheckpointBoundary.SKILL_REROUTED,
-                            )
-                            self.trace.record(
-                                "skill_reroute_selected",
-                                {
-                                    "step": index,
-                                    "step_id": step_identity.step_id,
-                                    "model_call_id": route_result.router_model_call_id,
-                                    "model_role": ModelRole.ROUTER.value,
-                                    "previous_skill": previous_skill,
-                                    "selected_skill": active_skill_name(),
-                                    "route_source": route_result.route_source,
-                                    "fallback_reason": route_result.fallback_reason,
-                                    "authorized_tools": authorized_skill_tools,
-                                    "unavailable_tools": unavailable_skill_tools,
-                                    "collaboration_plan": collaboration_payload,
-                                    "retrieved_memory_ids": [
-                                        item["id"] for item in retrieved_memories
-                                    ],
-                                },
-                            )
+                            try:
+                                self.trace.record_projection(
+                                    project_skill_selected(run_context, route_result)
+                                )
+                                self.trace.record_projection(
+                                    project_skill_loaded(
+                                        run_context,
+                                        authorized_tool_names=authorized_skill_tools,
+                                    )
+                                )
+                                self.trace.record_projection(
+                                    project_skill_rerouted(
+                                        run_context,
+                                        trigger_code=(
+                                            "no_progress_unchanged_observation"
+                                        ),
+                                        reroute_attempt=reroute_attempts,
+                                    )
+                                )
+                            finally:
+                                checkpoint_service.checkpoint(
+                                    run_context,
+                                    CheckpointBoundary.SKILL_REROUTED,
+                                )
                             continue
-                        self.trace.record(
-                            "skill_reroute_rejected",
-                            {
-                                "step": index,
-                                "step_id": step_identity.step_id,
-                                "model_call_id": reroute_result.router_model_call_id,
-                                "model_role": ModelRole.ROUTER.value,
-                                "previous_skill": active_skill_name(),
-                                "selected_skill": rerouted_skill,
-                                "route_source": reroute_result.route_source,
-                                "fallback_reason": reroute_result.fallback_reason,
-                                "reason": "no_new_skill_selected",
-                            },
-                        )
                     failure_reason = "no_progress_unchanged_observation"
                     final_answer = self._no_progress_answer(
                         tool_name=progress_signal.tool_name,
                         tool_call=response.tool_call,
-                    )
-                    self.trace.record(
-                        "agent_loop_stopped",
-                        {
-                            "run_id": run_id,
-                            "reason": "unchanged_observation",
-                            "tool_name": progress_signal.tool_name,
-                            "prior_step": progress_signal.prior_step,
-                            "current_step": progress_signal.current_step,
-                            "call_fingerprint": (
-                                progress_signal.call_fingerprint
-                            ),
-                            "observation_fingerprint": (
-                                progress_signal.observation_fingerprint
-                            ),
-                        },
                     )
                     break
 
@@ -978,15 +862,6 @@ class Agent:
                 plan=collaboration_plan,
                 steps=list(run_context.steps),
                 approved=approved,
-            )
-            self.trace.record(
-                "collaboration_quality_gates",
-                {
-                    "run_id": run_id,
-                    "gates": [
-                        gate.model_dump(mode="json") for gate in gate_results
-                    ],
-                },
             )
             final_answer_present = final_answer is not None
             if final_answer is None:
@@ -1026,25 +901,6 @@ class Agent:
                 for candidate in candidates:
                     record = self.memory_store.add_memory(candidate)
                     written_memories.append(record.model_dump())
-                self.trace.record(
-                    "memories_written",
-                    {
-                        "run_id": run_id,
-                        "written_memories": written_memories,
-                    },
-                )
-            elif success:
-                self.trace.record(
-                    "memories_skipped",
-                    {
-                        "run_id": run_id,
-                        "reason": (
-                            "disabled"
-                            if not persist_memory
-                            else "no_skill_selected"
-                        ),
-                    },
-                )
 
             terminal_reason = failure_reason or "completed"
             run_context.terminate(
@@ -1066,15 +922,6 @@ class Agent:
                     else CheckpointBoundary.RUN_FAILED
                 ),
             )
-            self.trace.record(
-                "run_finished",
-                {
-                    "run_id": run_id,
-                    "success": success,
-                    "failure_reason": failure_reason,
-                    "final_answer": final_answer,
-                },
-            )
             for hook_event in self.session.hooks.emit(
                 "run_finish",
                 {
@@ -1084,7 +931,8 @@ class Agent:
                     "final_answer": final_answer,
                 },
             ):
-                self.trace.record("hook_event", hook_event)
+                del hook_event
+            self.trace.record_projection(project_run_terminal(run_context))
             self.store.finish_run(run_id, status="success" if success else "failed")
             emit(
                 "run_finished",
@@ -1128,6 +976,7 @@ class Agent:
                 )
             self._record_cancelled_run(
                 run_id=run_id,
+                run_context=run_context,
                 written_memories=written_memories,
                 emit=emit,
             )
@@ -1152,6 +1001,7 @@ class Agent:
                 )
             self._record_failed_run(
                 run_id=run_id,
+                run_context=run_context,
                 written_memories=written_memories,
                 error=exc,
             )
@@ -1244,28 +1094,13 @@ class Agent:
         self,
         *,
         run_id: str,
+        run_context: RunContext,
         written_memories: list[dict[str, object]],
         emit,
     ) -> None:
-        removed_memory_ids = self._remove_written_memories(written_memories)
+        self._remove_written_memories(written_memories)
         try:
-            self.trace.record(
-                "run_cancelled",
-                {
-                    "run_id": run_id,
-                    "reason": "keyboard_interrupt",
-                    "removed_memory_ids": removed_memory_ids,
-                },
-            )
-            self.trace.record(
-                "run_finished",
-                {
-                    "run_id": run_id,
-                    "success": False,
-                    "failure_reason": "cancelled",
-                    "final_answer": None,
-                },
-            )
+            self.trace.record_projection(project_run_terminal(run_context))
         finally:
             self.store.finish_run(run_id, status="cancelled")
         emit(
@@ -1279,19 +1114,28 @@ class Agent:
         self,
         *,
         run_id: str,
+        run_context: RunContext,
         written_memories: list[dict[str, object]],
         error: Exception,
     ) -> None:
-        removed_memory_ids = self._remove_written_memories(written_memories)
+        self._remove_written_memories(written_memories)
         try:
-            self.trace.record(
-                "run_failed",
-                {
-                    "run_id": run_id,
-                    "error": f"{type(error).__name__}: {error}",
-                    "removed_memory_ids": removed_memory_ids,
-                },
-            )
+            if run_context.termination is None:
+                safe_error = str(
+                    self.session.redactor.redact_text(
+                        f"{type(error).__name__}: {error}"
+                    ).sanitized
+                )
+                if run_context.state.status is RunStatus.CREATED:
+                    run_context.state.start()
+                run_context.terminate(
+                    success=False,
+                    status=RunStatus.FAILED,
+                    reason_code="agent_setup_failed",
+                    sanitized_reason=safe_error,
+                    final_answer_present=False,
+                )
+            self.trace.record_projection(project_run_terminal(run_context))
         finally:
             self.store.finish_run(run_id, status="failed")
 

@@ -475,15 +475,15 @@ def test_agent_trace_uses_distinct_session_run_step_model_and_tool_ids(tmp_path)
     run_ids = {event["run_id"] for event in events}
     assert len(run_ids) == 1
     assert next(iter(run_ids)).startswith("run_")
-    model_events = [event for event in events if event["event"] == "llm_response"]
-    tool_events = [event for event in events if event["event"] == "tool_call"]
-    result_events = [event for event in events if event["event"] == "tool_result"]
+    model_events = [event for event in events if event["event_type"] == "model.completed"]
+    tool_events = [event for event in events if event["event_type"] == "tool.proposed"]
+    result_events = [event for event in events if event["event_type"] == "tool.completed"]
     assert model_events and tool_events and result_events
     assert len({event["step_id"] for event in model_events}) == len(model_events)
     assert len({event["model_call_id"] for event in model_events}) == len(model_events)
     assert len({event["tool_call_id"] for event in tool_events}) == len(tool_events)
     assert all(
-        event["parent_call_id"]
+        event["model_call_id"]
         in {model["model_call_id"] for model in model_events}
         for event in tool_events
     )

@@ -18,6 +18,8 @@ from minicode.runtime.run_lease import RunLeaseCheckpointEvidence
 from minicode.runtime.tool_ledger import ToolCallRecord
 from minicode.security.redaction import Redactor
 from minicode.trace.logger import JSONLTraceLogger
+from minicode.trace.projection import project_checkpoint
+from minicode.trace.schema import CheckpointFailedPayload, TraceEventType
 
 
 CHECKPOINT_SCHEMA_V1 = 1
@@ -458,22 +460,7 @@ class CheckpointService:
             )
             saved = self.store.save(snapshot)
             self._previous_checkpoint_ids[context.state.run_id] = saved.checkpoint_id
-            self.trace.record(
-                "checkpoint_saved",
-                {
-                    "checkpoint_id": saved.checkpoint_id,
-                    "sequence": saved.sequence,
-                    "boundary": saved.boundary.value,
-                    "schema_version": saved.schema_version,
-                    "payload_hash": saved.payload_hash,
-                    "run_status": saved.run_status.value,
-                    "active_skill_name": (
-                        saved.active_skill.name if saved.active_skill else None
-                    ),
-                    "tool_call_status_counts": context.tool_calls.status_counts(),
-                    "artifact_ref_count": len(context.artifact_refs),
-                },
-            )
+            self.trace.record_projection(project_checkpoint(saved))
             return saved
         except Exception as exc:
             context.mark_checkpoint_degraded()
@@ -482,20 +469,18 @@ class CheckpointService:
             ).sanitized
             try:
                 self.trace.record(
-                    "checkpoint_failed",
-                    {
-                        "boundary": boundary.value,
-                        "error_category": type(exc).__name__,
-                        "sanitized_error": safe_error,
-                        "sequence_attempt": sequence,
-                        "run_id": context.state.run_id,
-                        "tool_call_id": (
-                            context.tool_calls.records[-1].tool_call_id
-                            if context.tool_calls.records
-                            else None
-                        ),
-                        "affects_run_status": False,
-                    },
+                    TraceEventType.CHECKPOINT_FAILED,
+                    CheckpointFailedPayload(
+                        boundary=boundary.value,
+                        stable_error_code=type(exc).__name__,
+                        sanitized_error_summary=str(safe_error),
+                        sequence=sequence,
+                    ),
+                    tool_call_id=(
+                        context.tool_calls.records[-1].tool_call_id
+                        if context.tool_calls.records
+                        else None
+                    ),
                 )
             except Exception:
                 pass

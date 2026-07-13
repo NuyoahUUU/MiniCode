@@ -147,13 +147,9 @@ def test_agent_writes_memory_and_retrieves_it_on_similar_task(tmp_path):
         json.loads(line)
         for line in (tmp_path / second.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    retrieved_events = [
-        event for event in trace_events if event["event"] == "memories_retrieved"
-    ]
-    assert retrieved_events
-    assert retrieved_events[0]["payload"]["retrieved_memories"]
-    context_events = [event for event in trace_events if event["event"] == "context_built"]
-    assert memories[0].id in context_events[0]["payload"]["retrieved_memory_ids"]
+    context_events = [event for event in trace_events if event["event_type"] == "context.built"]
+    assert context_events
+    assert memories[0].id not in json.dumps(trace_events)
 
 
 def test_agent_no_memory_disables_successful_write(tmp_path):

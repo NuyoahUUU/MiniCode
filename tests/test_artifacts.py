@@ -97,12 +97,13 @@ def test_agent_trace_records_artifact_id_for_large_read_file(tmp_path):
         json.loads(line)
         for line in (tmp_path / result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    tool_events = [event for event in trace_events if event["event"] == "tool_result"]
-    assert any(
-        event["payload"]["raw_output_artifact_id"] == artifact_id
-        and "[compressed observation]" in event["payload"]["compressed_observation"]
-        for event in tool_events
-    )
+    compacted = [
+        event for event in trace_events if event["event_type"] == "context.compacted"
+    ]
+    assert any(event["payload"]["artifact_id"] == artifact_id for event in compacted)
+    tool_events = [event for event in trace_events if event["event_type"] == "tool.completed"]
+    assert any(artifact_id in event["payload"]["artifact_ids"] for event in tool_events)
+    assert "[compressed observation]" not in json.dumps(trace_events)
 
 
 def test_artifacts_cli_list_and_show(tmp_path):

@@ -123,5 +123,8 @@ def test_agent_records_runtime_session_and_slash_command_in_trace(tmp_path):
         json.loads(line)
         for line in (tmp_path / result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    assert any(event["event"] == "runtime_session" for event in trace_events)
-    assert any(event["event"] == "slash_command_resolved" for event in trace_events)
+    assert any(event["event_type"] == "run.started" for event in trace_events)
+    selected = next(
+        event for event in trace_events if event["event_type"] == "skill.selected"
+    )
+    assert selected["payload"]["selection_source"] == "slash_command"

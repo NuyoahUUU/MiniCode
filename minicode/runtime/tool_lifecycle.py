@@ -8,6 +8,8 @@ from minicode.runtime.checkpoints import CheckpointBoundary, CheckpointService
 from minicode.runtime.run_context import PermissionStateSummary, RunContext
 from minicode.runtime.tool_ledger import ToolCallStatus
 from minicode.security.redaction import Redactor
+from minicode.trace.logger import JSONLTraceLogger
+from minicode.trace.projection import project_tool_call
 
 
 class RunToolCallLifecycle:
@@ -17,17 +19,23 @@ class RunToolCallLifecycle:
         context: RunContext,
         checkpoints: CheckpointService,
         redactor: Redactor,
+        trace: JSONLTraceLogger,
     ) -> None:
         self.context = context
         self.checkpoints = checkpoints
         self.redactor = redactor
+        self.trace = trace
+        self._started_monotonic_ns: dict[str, int] = {}
 
     def proposed(self, **fields) -> None:
-        self.context.tool_calls.propose(**fields)
-        self.checkpoints.checkpoint(
-            self.context,
-            CheckpointBoundary.TOOL_PROPOSED,
-        )
+        record = self.context.tool_calls.propose(**fields)
+        try:
+            self.trace.record_projection(project_tool_call(record))
+        finally:
+            self.checkpoints.checkpoint(
+                self.context,
+                CheckpointBoundary.TOOL_PROPOSED,
+            )
 
     def ready(
         self,
@@ -68,11 +76,15 @@ class RunToolCallLifecycle:
         )
 
     def started(self, tool_call_id: str) -> None:
-        self.context.tool_calls.mark_started(tool_call_id)
-        self.checkpoints.checkpoint(
-            self.context,
-            CheckpointBoundary.TOOL_STARTED,
-        )
+        record = self.context.tool_calls.mark_started(tool_call_id)
+        self._started_monotonic_ns[tool_call_id] = self.trace.clock.monotonic_ns()
+        try:
+            self.trace.record_projection(project_tool_call(record))
+        finally:
+            self.checkpoints.checkpoint(
+                self.context,
+                CheckpointBoundary.TOOL_STARTED,
+            )
 
     def rejected(
         self,
@@ -85,7 +97,7 @@ class RunToolCallLifecycle:
         safe_summary = str(
             self.redactor.redact_text(sanitized_error_summary).sanitized
         )[:500]
-        self.context.tool_calls.reject(
+        record = self.context.tool_calls.reject(
             tool_call_id,
             error_code=error_code,
             sanitized_error_summary=safe_summary,
@@ -99,10 +111,13 @@ class RunToolCallLifecycle:
                 last_risk_level=risk_classification,
             )
         )
-        self.checkpoints.checkpoint(
-            self.context,
-            CheckpointBoundary.TOOL_TERMINAL,
-        )
+        try:
+            self.trace.record_projection(project_tool_call(record))
+        finally:
+            self.checkpoints.checkpoint(
+                self.context,
+                CheckpointBoundary.TOOL_TERMINAL,
+            )
 
     def completed(self, tool_call_id: str, result: ToolResult) -> None:
         record = self.context.tool_calls.get(tool_call_id)
@@ -119,7 +134,7 @@ class RunToolCallLifecycle:
             if isinstance(artifact_id, str)
         ]
         if result.ok:
-            self.context.tool_calls.mark_succeeded(
+            terminal = self.context.tool_calls.mark_succeeded(
                 tool_call_id,
                 artifact_ids=tuple(dict.fromkeys(artifact_ids)),
                 result_fingerprint=fingerprint,
@@ -133,14 +148,27 @@ class RunToolCallLifecycle:
             safe_error = str(
                 self.redactor.redact_text(result.error or result.content).sanitized
             )[:500]
-            self.context.tool_calls.mark_failed(
+            terminal = self.context.tool_calls.mark_failed(
                 tool_call_id,
                 error_code=error_code,
                 sanitized_error_summary=safe_error,
                 artifact_ids=tuple(dict.fromkeys(artifact_ids)),
                 result_fingerprint=fingerprint,
             )
-        self.checkpoints.checkpoint(
-            self.context,
-            CheckpointBoundary.TOOL_TERMINAL,
-        )
+        projection = project_tool_call(terminal)
+        started = self._started_monotonic_ns.pop(tool_call_id, None)
+        if started is not None:
+            projection = replace(
+                projection,
+                duration_ms=max(
+                    (self.trace.clock.monotonic_ns() - started) // 1_000_000,
+                    0,
+                ),
+            )
+        try:
+            self.trace.record_projection(projection)
+        finally:
+            self.checkpoints.checkpoint(
+                self.context,
+                CheckpointBoundary.TOOL_TERMINAL,
+            )

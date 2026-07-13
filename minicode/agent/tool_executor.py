@@ -27,6 +27,11 @@ from minicode.tools.registry import ToolRegistry
 from minicode.trace.logger import JSONLTraceLogger
 from minicode.skills.models import SkillDefinition
 from minicode.runtime.tool_ledger import ToolCallLifecycleSink
+from minicode.trace.schema import (
+    PermissionRequestedPayload,
+    RuntimeNoticePayload,
+    TraceEventType,
+)
 
 
 EventEmitter = Callable[..., None]
@@ -140,10 +145,19 @@ class ToolExecutor:
             if preflight.approval_required:
                 assert approval_request is not None
                 approval_payload = approval_request.model_dump(mode="json")
-                self._record(
-                    request,
-                    "approval_requested",
-                    request=approval_payload,
+                self.trace.record(
+                    TraceEventType.PERMISSION_REQUESTED,
+                    PermissionRequestedPayload(
+                        tool_name=call.name,
+                        risk_level=preflight.risk_level.value,
+                        approval_required=True,
+                        requested_isolation=plan.requested_policy.isolation.value,
+                        effective_isolation=plan.effective_policy.isolation.value,
+                        degraded=plan.degraded,
+                    ),
+                    step_id=request.step_id,
+                    model_call_id=request.model_call_id,
+                    tool_call_id=request.tool_call_id,
                 )
                 self._emit("approval_requested", **approval_payload)
                 consent = request.approved
@@ -408,7 +422,13 @@ class ToolExecutor:
             "tool_call": call.model_dump(),
         }
         for hook_event in self.hooks.emit("before_tool", hook_payload):
-            self.trace.record("hook_event", hook_event)
+            self.trace.record(
+                TraceEventType.RUNTIME_NOTICE,
+                RuntimeNoticePayload(code="hook.before_tool"),
+                step_id=request.step_id,
+                model_call_id=request.model_call_id,
+                tool_call_id=request.tool_call_id,
+            )
         self._emit(
             "tool_started",
             tool_name=call.name,
@@ -522,7 +542,13 @@ class ToolExecutor:
                 "tool_result": result.model_dump(),
             },
         ):
-            self.trace.record("hook_event", hook_event)
+            self.trace.record(
+                TraceEventType.RUNTIME_NOTICE,
+                RuntimeNoticePayload(code="hook.after_tool"),
+                step_id=request.step_id,
+                model_call_id=request.model_call_id,
+                tool_call_id=request.tool_call_id,
+            )
 
     def _record(
         self,
@@ -530,16 +556,30 @@ class ToolExecutor:
         event: str,
         **payload,
     ) -> None:
+        if event in {
+            "approval_granted",
+            "approval_consumed",
+            "execution_permit_issued",
+        }:
+            return
+        outcome_value = payload.get("outcome") or payload.get("reason")
+        outcome = (
+            str(self.redactor.redact_text(str(outcome_value)).sanitized)[:200]
+            if outcome_value is not None
+            else None
+        )
+        decision = payload.get("decision")
+        if isinstance(decision, dict) and outcome is None:
+            outcome = "allowed" if bool(decision.get("allowed")) else "denied"
         self.trace.record(
-            event,
-            {
-                "step": execution_request.step_index,
-                "step_id": execution_request.step_id,
-                "model_call_id": execution_request.model_call_id,
-                "tool_call_id": execution_request.tool_call_id,
-                "parent_call_id": execution_request.parent_call_id,
-                **payload,
-            },
+            TraceEventType.RUNTIME_NOTICE,
+            RuntimeNoticePayload(
+                code=f"tool_executor.{event}",
+                outcome=outcome,
+            ),
+            step_id=execution_request.step_id,
+            model_call_id=execution_request.model_call_id,
+            tool_call_id=execution_request.tool_call_id,
         )
 
     def _persist_approval(

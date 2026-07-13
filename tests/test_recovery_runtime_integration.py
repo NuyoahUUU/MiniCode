@@ -15,6 +15,11 @@ from minicode.runtime.run_lease import (
     RunLeaseBackend,
     RunLeaseStatus,
 )
+from minicode.trace.schema import TraceCodec
+from minicode.trace.validation import (
+    TelemetryContractValidator,
+    TelemetryValidationStatus,
+)
 
 
 class ObservingLLM(BaseLLM):
@@ -165,6 +170,21 @@ def test_lease_acquire_failure_stops_before_model_tool_and_run_started_checkpoin
         assert blocked.value.code == "run_lease_already_active"
         assert agent.llm.calls == 0
         assert agent.session.checkpoint_store.list_for_run(run_id) == []
+        assert agent.last_run_context.state.status.value == "failed"
+        assert agent.last_run_context.termination is not None
+        assert agent.last_run_context.termination.reason_code == (
+            "run_lease_already_active"
+        )
+        events = tuple(
+            TraceCodec().decode_line(line)
+            for line in agent.trace.path.read_text(encoding="utf-8").splitlines()
+        )
+        report = TelemetryContractValidator().validate(
+            events,
+            context=agent.last_run_context,
+            checkpoints=(),
+        )
+        assert report.status is TelemetryValidationStatus.PASSED, report.issues
         with sqlite3.connect(agent.store.db_path) as conn:
             assert conn.execute(
                 "SELECT status FROM trace_runs WHERE id = ?", (run_id,)
@@ -215,6 +235,9 @@ def test_agent_releases_lease_when_post_acquire_setup_fails(
     finally:
         guard.close()
     assert agent.llm.calls == 0
+    assert agent.last_run_context.state.status.value == "failed"
+    assert agent.last_run_context.termination is not None
+    assert agent.last_run_context.termination.reason_code == "agent_setup_failed"
     with sqlite3.connect(agent.store.db_path) as conn:
         assert conn.execute(
             "SELECT status FROM trace_runs WHERE id = ?",
@@ -277,10 +300,15 @@ def test_lease_release_failure_is_trace_only_and_does_not_rewrite_success(
 
     assert result.success is True
     events = [
-        json.loads(line)["event"]
+        json.loads(line)
         for line in agent.trace.path.read_text(encoding="utf-8").splitlines()
     ]
-    assert "run_lease_release_failed" in events
+    assert any(
+        event["event_type"] == "runtime.notice"
+        and event["payload"]["code"] == "run.lease_release_failed"
+        for event in events
+    )
+    assert any(event["event_type"] == "run.completed" for event in events)
 
 
 def test_agent_artifact_checkpoint_uses_stored_bytes_sha256(tmp_path):

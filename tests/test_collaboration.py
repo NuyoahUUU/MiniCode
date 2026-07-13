@@ -178,14 +178,16 @@ def test_agent_records_collaboration_plan_in_trace(tmp_path):
         json.loads(line)
         for line in (tmp_path / result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    assert any(event["event"] == "collaboration_plan" for event in trace_events)
+    assert not any(event["event_type"] == "collaboration_plan" for event in trace_events)
     stage_events = [
         event
         for event in trace_events
-        if event["event"] == "collaboration_stage_reviewed"
+        if event["event_type"] == "runtime.notice"
+        and event["payload"]["code"]
+        == "tool_executor.collaboration_stage_reviewed"
     ]
     assert stage_events
-    assert all(event["payload"]["decision"]["allowed"] for event in stage_events)
+    assert all(event["payload"]["outcome"] == "allowed" for event in stage_events)
 
 
 def test_custom_skill_only_authorizes_declared_registered_tools(tmp_path):
@@ -226,15 +228,14 @@ def test_custom_skill_only_authorizes_declared_registered_tools(tmp_path):
         json.loads(line)
         for line in (tmp_path / result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    authorization = next(
-        event for event in events if event["event"] == "skill_tool_authorization"
-    )
-    assert authorization["payload"]["declared_tools"] == [
+    assert agent.last_run_context is not None
+    assert agent.last_run_context.active_skill is not None
+    assert agent.last_run_context.active_skill.allowed_tools == (
         "read_file",
         "missing_tool",
-    ]
-    assert authorization["payload"]["authorized_tools"] == ["read_file"]
-    assert authorization["payload"]["unavailable_tools"] == ["missing_tool"]
+    )
+    authorization = next(event for event in events if event["event_type"] == "skill.loaded")
+    assert authorization["payload"]["authorized_tool_names"] == ["read_file"]
 
 
 def test_agent_denies_registered_tool_not_declared_by_selected_skill(tmp_path):
@@ -274,20 +275,22 @@ def test_agent_denies_registered_tool_not_declared_by_selected_skill(tmp_path):
         json.loads(line)
         for line in (tmp_path / result.trace_path).read_text(encoding="utf-8").splitlines()
     ]
-    authorization = next(
-        event for event in events if event["event"] == "skill_tool_authorization"
-    )
-    assert authorization["payload"]["declared_tools"] == [
+    assert agent.last_run_context is not None
+    assert agent.last_run_context.active_skill is not None
+    assert agent.last_run_context.active_skill.allowed_tools == (
         "read_file",
         "missing_tool",
-    ]
-    assert authorization["payload"]["authorized_tools"] == ["read_file"]
-    assert authorization["payload"]["unavailable_tools"] == ["missing_tool"]
-    stage_review = next(
-        event for event in events if event["event"] == "collaboration_stage_reviewed"
     )
-    assert not stage_review["payload"]["decision"]["allowed"]
-    assert "grep_code" in stage_review["payload"]["decision"]["reason"]
-    assert not any(event["event"] == "permission_events" for event in events)
-    finished = next(event for event in events if event["event"] == "run_finished")
-    assert finished["payload"]["failure_reason"] == "collaboration_stage_denied"
+    authorization = next(event for event in events if event["event_type"] == "skill.loaded")
+    assert authorization["payload"]["authorized_tool_names"] == ["read_file"]
+    stage_review = next(
+        event
+        for event in events
+        if event["event_type"] == "runtime.notice"
+        and event["payload"]["code"]
+        == "tool_executor.collaboration_stage_reviewed"
+    )
+    assert stage_review["payload"]["outcome"] == "denied"
+    assert not any(event["event_type"] == "permission.granted" for event in events)
+    finished = next(event for event in events if event["event_type"] == "run.failed")
+    assert finished["payload"]["termination_code"] == "collaboration_stage_denied"
