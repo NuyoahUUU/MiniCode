@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import uuid
@@ -48,6 +49,11 @@ class ArtifactStore:
         summary_result = self.redactor.redact_text(summary)
         metadata_result = self.redactor.redact_mapping(metadata or {})
         sanitized_metadata = dict(metadata_result.sanitized)
+        stored_bytes = str(content_result.sanitized).encode("utf-8")
+        sanitized_metadata["stored_content_sha256"] = hashlib.sha256(
+            stored_bytes
+        ).hexdigest()
+        sanitized_metadata["stored_size_bytes"] = len(stored_bytes)
         if (
             content_result.redaction_count
             or summary_result.redaction_count
@@ -66,11 +72,20 @@ class ArtifactStore:
         path = self.root / f"{artifact_id}.txt"
         descriptor = os.open(
             path,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NOFOLLOW", 0),
             0o600,
         )
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(str(content_result.sanitized))
+        try:
+            offset = 0
+            while offset < len(stored_bytes):
+                offset += os.write(descriptor, stored_bytes[offset:])
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
         record = ArtifactRecord(
             id=artifact_id,
             type=artifact_type,

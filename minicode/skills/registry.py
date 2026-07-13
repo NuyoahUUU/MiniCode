@@ -15,16 +15,18 @@ class SkillRegistry:
     MAX_SKILL_LINES = 500
     MAX_RESOURCE_FILES = 200
     RESOURCE_DIRS = ("scripts", "references", "assets")
-    def __init__(self, workspace: Path) -> None:
+    def __init__(self, workspace: Path, *, read_only: bool = False) -> None:
         self.workspace = workspace.expanduser().resolve()
         self.root = self.workspace / ".minicode" / "skills"
+        self.read_only = read_only
         self._initialized = False
 
     def initialize(self) -> None:
         if self._initialized:
             return
         self._validate_root()
-        write_builtin_skills(self.root)
+        if not self.read_only:
+            write_builtin_skills(self.root)
         self._initialized = True
 
     def list_skills(self) -> list[SkillDefinition]:

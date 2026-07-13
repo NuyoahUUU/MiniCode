@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 
@@ -33,7 +34,12 @@ def test_artifact_store_writes_file_and_sqlite_metadata(tmp_path):
     assert artifact_store.read_text(record.id) == "hello artifact"
     listed = artifact_store.list()
     assert listed[0].id == record.id
-    assert listed[0].metadata == {"source": "unit-test"}
+    assert listed[0].metadata["source"] == "unit-test"
+    assert listed[0].metadata["stored_size_bytes"] == len(b"hello artifact")
+    assert (
+        listed[0].metadata["stored_content_sha256"]
+        == hashlib.sha256(b"hello artifact").hexdigest()
+    )
 
 
 def test_context_compressor_externalizes_large_tool_outputs(tmp_path):

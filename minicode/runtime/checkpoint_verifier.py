@@ -320,7 +320,10 @@ class CheckpointChainVerifier:
                 )
             )
             return
-        if str(run["status"]) != latest.run_status.value:
+        persisted_status = {
+            "success": RunStatus.SUCCEEDED.value,
+        }.get(str(run["status"]), str(run["status"]))
+        if persisted_status != latest.run_status.value:
             errors.append(
                 _issue(
                     "run_status_mismatch",
