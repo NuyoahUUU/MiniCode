@@ -429,20 +429,25 @@ def list_runs(
     ),
 ) -> None:
     """List persisted runs and their current recovery disposition."""
+    service = RunRecoveryService(workspace)
     try:
-        summaries = RunRecoveryService(workspace).list_runs()
+        summaries = service.list_runs()
     except (OSError, sqlite3.Error) as exc:
         typer.echo(f"Run inspection unavailable: {type(exc).__name__}")
         raise typer.Exit(code=2) from exc
     if not summaries:
-        typer.echo("(no runs)")
+        _emit_redacted(service, "(no runs)")
         return
-    typer.echo("run_id\tstatus\tsequence\tboundary\tactivity\tdisposition")
+    _emit_redacted(
+        service,
+        "run_id\tstatus\tsequence\tboundary\tactivity\tdisposition",
+    )
     for item in summaries:
-        typer.echo(
+        _emit_redacted(
+            service,
             f"{item.run_id}\t{item.status}\t{item.latest_sequence or '-'}\t"
             f"{item.latest_boundary or '-'}\t{item.activity.value}\t"
-            f"{item.disposition.value}"
+            f"{item.disposition.value}",
         )
 
 
@@ -524,7 +529,11 @@ def plan_run(
         raise typer.Exit(code=2) from exc
     code = _assessment_exit_code(assessment)
     if code:
-        _emit_assessment(assessment, json_output=False, service=service)
+        _emit_assessment(
+            assessment,
+            json_output=json_output,
+            service=service,
+        )
         raise typer.Exit(code=code)
     try:
         plan = service.prepare_plan(run_id, task)
@@ -536,11 +545,14 @@ def plan_run(
     if json_output:
         typer.echo(safe_payload)
         return
-    typer.echo("Non-executable continuation plan prepared.")
-    typer.echo("This is not resume; no model or Tool was called.")
-    typer.echo("No Permit, Grant, or continuation run was created.")
-    typer.echo("executable=false")
-    typer.echo(safe_payload)
+    _emit_redacted(service, "Non-executable continuation plan prepared.")
+    _emit_redacted(service, "This is not resume; no model or Tool was called.")
+    _emit_redacted(
+        service,
+        "No Permit, Grant, or continuation run was created.",
+    )
+    _emit_redacted(service, "executable=false")
+    _emit_redacted(service, safe_payload)
 
 
 def _load_recovery_task(
@@ -582,18 +594,35 @@ def _emit_assessment(
             )
         )
         return
-    typer.echo(f"Run: {assessment.source_run_id}")
-    typer.echo(f"Status: {assessment.run_status or '(unknown)'}")
-    typer.echo(f"Activity: {assessment.activity_lease_status.value}")
-    typer.echo(f"Chain valid: {str(assessment.chain_verification.valid).lower()}")
-    typer.echo(f"Latest boundary: {assessment.latest_boundary or '(none)'}")
-    typer.echo(f"Disposition: {assessment.disposition.value}")
-    typer.echo(
+    _emit_redacted(service, f"Run: {assessment.source_run_id}")
+    _emit_redacted(service, f"Status: {assessment.run_status or '(unknown)'}")
+    _emit_redacted(
+        service,
+        f"Activity: {assessment.activity_lease_status.value}",
+    )
+    _emit_redacted(
+        service,
+        f"Chain valid: {str(assessment.chain_verification.valid).lower()}",
+    )
+    _emit_redacted(
+        service,
+        f"Latest boundary: {assessment.latest_boundary or '(none)'}",
+    )
+    _emit_redacted(service, f"Disposition: {assessment.disposition.value}")
+    _emit_redacted(
+        service,
         "Can prepare continuation plan: "
-        + str(assessment.can_prepare_continuation_plan).lower()
+        + str(assessment.can_prepare_continuation_plan).lower(),
     )
     if assessment.blockers:
-        typer.echo("Blockers: " + ", ".join(assessment.blockers))
+        _emit_redacted(
+            service,
+            "Blockers: " + ", ".join(assessment.blockers),
+        )
+
+
+def _emit_redacted(service: RunRecoveryService, value: str) -> None:
+    typer.echo(str(service.redactor.redact_text(value).sanitized))
 
 
 def _assessment_exit_code(assessment: RecoveryAssessment) -> int:

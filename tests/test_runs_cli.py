@@ -228,6 +228,45 @@ def test_runs_plan_requires_non_shell_history_task_input(tmp_path):
     assert "--task-stdin" in result.stdout
 
 
+def test_blocked_runs_plan_json_emits_redacted_assessment_json(tmp_path):
+    _persist_run(tmp_path, started_tool=True)
+
+    result = runner.invoke(
+        app,
+        [
+            "runs",
+            "plan",
+            "run_cli",
+            "--workspace",
+            str(tmp_path),
+            "--task-stdin",
+            "--json",
+        ],
+        input="inspect repo",
+    )
+
+    assert result.exit_code == 3
+    assert json.loads(result.stdout)["disposition"] == "BLOCKED_UNKNOWN_EFFECT"
+
+
+def test_runs_list_redacts_database_status(tmp_path):
+    store, _ = _persist_run(tmp_path)
+    sentinel = "token=synthetic-list-status-sentinel"
+    with sqlite3.connect(store.db_path) as conn:
+        conn.execute(
+            "UPDATE trace_runs SET status = ? WHERE id = 'run_cli'",
+            (sentinel,),
+        )
+
+    result = runner.invoke(
+        app,
+        ["runs", "list", "--workspace", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    assert "synthetic-list-status-sentinel" not in result.stdout
+
+
 def test_runs_output_never_contains_sensitive_task_plaintext(tmp_path):
     sentinel = "token=synthetic-cli-sentinel-value"
     store = SQLiteStore(tmp_path)
