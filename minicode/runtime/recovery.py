@@ -32,6 +32,7 @@ from minicode.runtime.recovery_models import (
     CheckpointChainVerification,
     RecoveryAssessment,
     RecoveryDisposition,
+    RunRecoverySummary,
     SkillVerificationStatus,
     TaskVerification,
     TaskVerificationStatus,
@@ -81,6 +82,24 @@ class RunRecoveryService:
             redactor=self.redactor,
         )
         self.plan_codec = ContinuationPlanCodec()
+
+    def list_runs(self) -> list[RunRecoverySummary]:
+        with self.repository.snapshot() as snapshot:
+            rows = snapshot.list_runs()
+        summaries: list[RunRecoverySummary] = []
+        for row in rows:
+            assessment = self.inspect_run(str(row["id"]))
+            summaries.append(
+                RunRecoverySummary(
+                    run_id=str(row["id"]),
+                    status=str(row["status"]),
+                    latest_sequence=assessment.latest_sequence,
+                    latest_boundary=assessment.latest_boundary,
+                    activity=assessment.activity_lease_status,
+                    disposition=assessment.disposition,
+                )
+            )
+        return summaries
 
     def verify_checkpoint_chain(
         self,

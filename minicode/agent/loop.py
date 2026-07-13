@@ -35,6 +35,7 @@ from minicode.runtime.checkpoints import (
     CheckpointService,
 )
 from minicode.runtime.run_context import RunArtifactRef, RunContext
+from minicode.runtime.run_lease import RunLeaseAcquireError
 from minicode.runtime.session import RuntimeSession
 from minicode.runtime.tool_lifecycle import RunToolCallLifecycle
 from minicode.runtime.tool_ledger import SideEffectClass, ToolCallStatus
@@ -147,7 +148,6 @@ class Agent:
             session_id=self.session.session_id,
             run_id=run_id,
         )
-        run_state.start()
         run_context = RunContext.create(
             state=run_state,
             task=task,
@@ -160,17 +160,65 @@ class Agent:
             trace=self.trace,
             redactor=self.session.redactor,
         )
-        tool_lifecycle = RunToolCallLifecycle(
-            context=run_context,
-            checkpoints=checkpoint_service,
-            redactor=self.session.redactor,
-        )
-        checkpoint_service.checkpoint(
-            run_context,
-            CheckpointBoundary.RUN_STARTED,
-        )
+        try:
+            run_lease = self.session.run_lease_manager.acquire(run_id)
+        except RunLeaseAcquireError as exc:
+            try:
+                self.trace.record(
+                    "run_lease_acquire_failed",
+                    {
+                        "run_id": run_id,
+                        "error_code": exc.code,
+                        "model_called": False,
+                        "tool_called": False,
+                        "run_started_checkpoint_written": False,
+                    },
+                )
+            finally:
+                self.store.finish_run(run_id, status="failed")
+            raise
+        lease_released = False
+
+        def release_run_lease() -> None:
+            nonlocal lease_released
+            if lease_released:
+                return
+            lease_released = True
+            try:
+                run_lease.release()
+            except Exception as exc:
+                safe_error = str(
+                    self.session.redactor.redact_text(
+                        f"{type(exc).__name__}: {exc}"
+                    ).sanitized
+                )
+                try:
+                    self.trace.record(
+                        "run_lease_release_failed",
+                        {
+                            "run_id": run_id,
+                            "error_category": type(exc).__name__,
+                            "sanitized_error": safe_error,
+                            "affects_run_status": False,
+                            "affects_tool_status": False,
+                        },
+                    )
+                except Exception:
+                    pass
+
         written_memories: list[dict[str, object]] = []
         try:
+            run_context.set_activity_lease_evidence(run_lease.evidence)
+            run_state.start()
+            tool_lifecycle = RunToolCallLifecycle(
+                context=run_context,
+                checkpoints=checkpoint_service,
+                redactor=self.session.redactor,
+            )
+            checkpoint_service.checkpoint(
+                run_context,
+                CheckpointBoundary.RUN_STARTED,
+            )
             if manual_error is not None:
                 raise manual_error
             if manual_resolution is not None:
@@ -403,47 +451,53 @@ class Agent:
                 },
             )
         except KeyboardInterrupt:
-            if run_state.status is RunStatus.RUNNING:
-                run_context.terminate(
-                    success=False,
-                    status=RunStatus.CANCELLED,
-                    reason_code="keyboard_interrupt",
-                    sanitized_reason="Run cancelled by keyboard interrupt.",
-                    final_answer_present=False,
+            try:
+                if run_state.status is RunStatus.RUNNING:
+                    run_context.terminate(
+                        success=False,
+                        status=RunStatus.CANCELLED,
+                        reason_code="keyboard_interrupt",
+                        sanitized_reason="Run cancelled by keyboard interrupt.",
+                        final_answer_present=False,
+                    )
+                    checkpoint_service.checkpoint(
+                        run_context,
+                        CheckpointBoundary.RUN_CANCELLED,
+                    )
+                self._record_cancelled_run(
+                    run_id=run_id,
+                    written_memories=written_memories,
+                    emit=emit,
                 )
-                checkpoint_service.checkpoint(
-                    run_context,
-                    CheckpointBoundary.RUN_CANCELLED,
-                )
-            self._record_cancelled_run(
-                run_id=run_id,
-                written_memories=written_memories,
-                emit=emit,
-            )
+            finally:
+                release_run_lease()
             raise
         except Exception as exc:
-            if run_state.status is RunStatus.RUNNING:
-                safe_error = str(
-                    self.session.redactor.redact_text(
-                        f"{type(exc).__name__}: {exc}"
-                    ).sanitized
+            try:
+                if run_state.status is RunStatus.RUNNING:
+                    safe_error = str(
+                        self.session.redactor.redact_text(
+                            f"{type(exc).__name__}: {exc}"
+                        ).sanitized
+                    )
+                    run_context.terminate(
+                        success=False,
+                        status=RunStatus.FAILED,
+                        reason_code="agent_exception",
+                        sanitized_reason=safe_error,
+                        final_answer_present=False,
+                    )
+                    checkpoint_service.checkpoint(
+                        run_context,
+                        CheckpointBoundary.RUN_FAILED,
+                    )
+                self._record_failed_run(
+                    run_id=run_id,
+                    written_memories=written_memories,
+                    error=exc,
                 )
-                run_context.terminate(
-                    success=False,
-                    status=RunStatus.FAILED,
-                    reason_code="agent_exception",
-                    sanitized_reason=safe_error,
-                    final_answer_present=False,
-                )
-                checkpoint_service.checkpoint(
-                    run_context,
-                    CheckpointBoundary.RUN_FAILED,
-                )
-            self._record_failed_run(
-                run_id=run_id,
-                written_memories=written_memories,
-                error=exc,
-            )
+            finally:
+                release_run_lease()
             raise
 
         try:
@@ -749,11 +803,8 @@ class Agent:
                                 sanitized_summary=artifact.summary,
                                 content_hash=str(
                                     artifact.metadata.get(
-                                        "raw_content_fingerprint",
-                                        result.data.get(
-                                            "raw_content_fingerprint",
-                                            "",
-                                        ),
+                                        "stored_content_sha256",
+                                        "",
                                     )
                                 ),
                                 created_at=datetime.fromisoformat(
@@ -1105,6 +1156,8 @@ class Agent:
                 error=exc,
             )
             raise
+        finally:
+            release_run_lease()
 
     @staticmethod
     def _critical_failure_reason(

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import io
 import json
+import sqlite3
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -14,6 +17,15 @@ from .llm.kimi import LLMAdapterError
 from .memory.store import MemoryStore, SQLiteStore
 from .interactive import InteractiveShell
 from .runtime.commands import SlashCommandRegistry
+from .runtime.continuation import ContinuationPlanError
+from .runtime.recovery import RunRecoveryService
+from .runtime.recovery_inputs import (
+    TaskInputError,
+    TaskVerificationInput,
+    read_task_file,
+    read_task_stream,
+)
+from .runtime.recovery_models import RecoveryAssessment, RecoveryDisposition
 from .skills.registry import SkillRegistry
 from .skills.router import SkillRouter
 
@@ -27,11 +39,13 @@ artifacts_app = typer.Typer(help="Inspect compressed MiniCode artifacts.")
 memory_app = typer.Typer(help="Inspect and manage MiniCode memories.")
 commands_app = typer.Typer(help="Inspect MiniCode slash commands.")
 llm_app = typer.Typer(help="Inspect and smoke-test the configured LLM provider.")
+runs_app = typer.Typer(help="Read-only recovery safety inspection for persisted runs.")
 app.add_typer(skills_app, name="skills")
 app.add_typer(artifacts_app, name="artifacts")
 app.add_typer(memory_app, name="memory")
 app.add_typer(commands_app, name="commands")
 app.add_typer(llm_app, name="llm")
+app.add_typer(runs_app, name="runs")
 
 
 @app.callback(invoke_without_command=True)
@@ -403,6 +417,201 @@ def llm_smoke(
     typer.echo(f"Provider: {response.provider or llm.provider_name}")
     typer.echo(f"Model: {response.model or llm.model_name or '(none)'}")
     typer.echo(f"Reply: {response.final_answer}")
+
+
+@runs_app.command("list")
+def list_runs(
+    workspace: Path = typer.Option(
+        Path.cwd(),
+        "--workspace",
+        "-w",
+        help="Repository/workspace root containing persisted runs.",
+    ),
+) -> None:
+    """List persisted runs and their current recovery disposition."""
+    try:
+        summaries = RunRecoveryService(workspace).list_runs()
+    except (OSError, sqlite3.Error) as exc:
+        typer.echo(f"Run inspection unavailable: {type(exc).__name__}")
+        raise typer.Exit(code=2) from exc
+    if not summaries:
+        typer.echo("(no runs)")
+        return
+    typer.echo("run_id\tstatus\tsequence\tboundary\tactivity\tdisposition")
+    for item in summaries:
+        typer.echo(
+            f"{item.run_id}\t{item.status}\t{item.latest_sequence or '-'}\t"
+            f"{item.latest_boundary or '-'}\t{item.activity.value}\t"
+            f"{item.disposition.value}"
+        )
+
+
+@runs_app.command("inspect")
+def inspect_run(
+    run_id: str = typer.Argument(..., help="Persisted source run id."),
+    workspace: Path = typer.Option(
+        Path.cwd(),
+        "--workspace",
+        "-w",
+        help="Repository/workspace root containing the source run.",
+    ),
+    task_file: Path | None = typer.Option(
+        None,
+        "--task-file",
+        help="Read exact task bytes from a no-follow regular file.",
+    ),
+    task_stdin: bool = typer.Option(
+        False,
+        "--task-stdin",
+        help="Read exact task bytes from stdin.",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit the redacted assessment as JSON.",
+    ),
+) -> None:
+    """Assess whether a run satisfies the safe continuation prerequisites."""
+    task = _load_recovery_task(task_file, task_stdin)
+    try:
+        service = RunRecoveryService(workspace)
+        assessment = service.inspect_run(run_id, task)
+    except (OSError, sqlite3.Error) as exc:
+        typer.echo(f"Run inspection unavailable: {type(exc).__name__}")
+        raise typer.Exit(code=2) from exc
+    _emit_assessment(assessment, json_output=json_output, service=service)
+    code = _assessment_exit_code(assessment)
+    if code:
+        raise typer.Exit(code=code)
+
+
+@runs_app.command("plan")
+def plan_run(
+    run_id: str = typer.Argument(..., help="Persisted source run id."),
+    workspace: Path = typer.Option(
+        Path.cwd(),
+        "--workspace",
+        "-w",
+        help="Repository/workspace root containing the source run.",
+    ),
+    task_file: Path | None = typer.Option(
+        None,
+        "--task-file",
+        help="Read exact task bytes from a no-follow regular file.",
+    ),
+    task_stdin: bool = typer.Option(
+        False,
+        "--task-stdin",
+        help="Read exact task bytes from stdin.",
+    ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit the non-executable plan as JSON.",
+    ),
+) -> None:
+    """Generate a non-executable plan after rerunning the complete gate."""
+    if task_file is None and not task_stdin:
+        typer.echo("runs plan requires --task-file or --task-stdin.")
+        raise typer.Exit(code=2)
+    task = _load_recovery_task(task_file, task_stdin)
+    assert task is not None
+    try:
+        service = RunRecoveryService(workspace)
+        assessment = service.inspect_run(run_id, task)
+    except (OSError, sqlite3.Error) as exc:
+        typer.echo(f"Run inspection unavailable: {type(exc).__name__}")
+        raise typer.Exit(code=2) from exc
+    code = _assessment_exit_code(assessment)
+    if code:
+        _emit_assessment(assessment, json_output=False, service=service)
+        raise typer.Exit(code=code)
+    try:
+        plan = service.prepare_plan(run_id, task)
+    except ContinuationPlanError as exc:
+        typer.echo(f"Continuation plan blocked: {exc.code}")
+        raise typer.Exit(code=3) from exc
+    payload = service.plan_codec.encode(plan)
+    safe_payload = service.redactor.redact_text(payload).sanitized
+    if json_output:
+        typer.echo(safe_payload)
+        return
+    typer.echo("Non-executable continuation plan prepared.")
+    typer.echo("This is not resume; no model or Tool was called.")
+    typer.echo("No Permit, Grant, or continuation run was created.")
+    typer.echo("executable=false")
+    typer.echo(safe_payload)
+
+
+def _load_recovery_task(
+    task_file: Path | None,
+    task_stdin: bool,
+) -> TaskVerificationInput | None:
+    if task_file is not None and task_stdin:
+        typer.echo("Use exactly one of --task-file or --task-stdin.")
+        raise typer.Exit(code=2)
+    try:
+        if task_file is not None:
+            return read_task_file(task_file)
+        if task_stdin:
+            binary = getattr(sys.stdin, "buffer", None)
+            if binary is None:
+                binary = io.BytesIO(sys.stdin.read().encode("utf-8"))
+            return read_task_stream(binary)
+        return None
+    except TaskInputError as exc:
+        typer.echo(f"Task input rejected: {exc.code}")
+        raise typer.Exit(code=2) from exc
+
+
+def _emit_assessment(
+    assessment: RecoveryAssessment,
+    *,
+    json_output: bool,
+    service: RunRecoveryService,
+) -> None:
+    if json_output:
+        payload = assessment.model_dump(mode="json")
+        safe = service.redactor.redact_value(payload).sanitized
+        typer.echo(
+            json.dumps(
+                safe,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+        )
+        return
+    typer.echo(f"Run: {assessment.source_run_id}")
+    typer.echo(f"Status: {assessment.run_status or '(unknown)'}")
+    typer.echo(f"Activity: {assessment.activity_lease_status.value}")
+    typer.echo(f"Chain valid: {str(assessment.chain_verification.valid).lower()}")
+    typer.echo(f"Latest boundary: {assessment.latest_boundary or '(none)'}")
+    typer.echo(f"Disposition: {assessment.disposition.value}")
+    typer.echo(
+        "Can prepare continuation plan: "
+        + str(assessment.can_prepare_continuation_plan).lower()
+    )
+    if assessment.blockers:
+        typer.echo("Blockers: " + ", ".join(assessment.blockers))
+
+
+def _assessment_exit_code(assessment: RecoveryAssessment) -> int:
+    disposition = assessment.disposition
+    if disposition is RecoveryDisposition.INACTIVE_SAFE_BOUNDARY:
+        return 0
+    if disposition is RecoveryDisposition.RUN_NOT_FOUND:
+        return 2
+    if disposition in {
+        RecoveryDisposition.BLOCKED_CORRUPT_CHECKPOINT_CHAIN,
+        RecoveryDisposition.BLOCKED_UNSUPPORTED_SCHEMA,
+    }:
+        return 4
+    if disposition is RecoveryDisposition.ACTIVE_RUN:
+        return 5
+    if disposition is RecoveryDisposition.INACTIVE_ACTIVITY_UNKNOWN:
+        return 6
+    return 3
 
 
 def _redacted_base_url(value: str) -> str:

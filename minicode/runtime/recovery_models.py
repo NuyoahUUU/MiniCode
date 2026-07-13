@@ -186,3 +186,14 @@ class RecoveryAssessment(BaseModel):
             self.disposition is RecoveryDisposition.INACTIVE_SAFE_BOUNDARY
             and not self.blockers
         )
+
+
+class RunRecoverySummary(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: str
+    status: str
+    latest_sequence: int | None = None
+    latest_boundary: str | None = None
+    activity: RunLeaseStatus
+    disposition: RecoveryDisposition

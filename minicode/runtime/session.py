@@ -15,6 +15,7 @@ from minicode.memory.extractor import MemoryExtractor
 from minicode.memory.store import MemoryStore, SQLiteStore
 from minicode.runtime.commands import SlashCommandRegistry
 from minicode.runtime.checkpoints import SQLiteCheckpointStore
+from minicode.runtime.run_lease import RunLeaseManager
 from minicode.runtime.config import ProjectConfig, ProjectConfigLoader
 from minicode.runtime.hooks import HookManager
 from minicode.runtime.models import RuntimeSessionState
@@ -60,6 +61,7 @@ class RuntimeSession:
     approval_broker: ApprovalBroker
     execution_gateway: AuthorizedExecutionGateway
     checkpoint_store: SQLiteCheckpointStore
+    run_lease_manager: RunLeaseManager
 
     @classmethod
     def create(cls, workspace: Path) -> "RuntimeSession":
@@ -125,6 +127,7 @@ class RuntimeSession:
             approval_broker=approval_broker,
             execution_gateway=execution_gateway,
             checkpoint_store=checkpoint_store,
+            run_lease_manager=RunLeaseManager(resolved_workspace),
         )
 
     def state(self) -> RuntimeSessionState:
