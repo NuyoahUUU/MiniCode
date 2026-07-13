@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import sqlite3
 from datetime import datetime, timezone
 
@@ -10,10 +11,12 @@ from minicode.agent.state import RunState, RunStatus
 from minicode.memory.store import SQLiteStore
 from minicode.runtime.checkpoints import (
     CHECKPOINT_SCHEMA_VERSION,
+    CheckpointSnapshotV1,
     CheckpointBoundary,
     CheckpointCodec,
     CheckpointDecodeError,
     SQLiteCheckpointStore,
+    TASK_VERIFIER_KIND,
 )
 from minicode.runtime.run_context import (
     PermissionStateSummary,
@@ -66,7 +69,7 @@ def test_checkpoint_codec_is_stable_round_trips_and_uses_utc(tmp_path):
     second = codec.encode(snapshot)
     loaded = codec.decode(first)
 
-    assert snapshot.schema_version == CHECKPOINT_SCHEMA_VERSION == 1
+    assert snapshot.schema_version == CHECKPOINT_SCHEMA_VERSION == 2
     assert first == second
     assert json.loads(first)["payload_hash"] == snapshot.payload_hash
     assert loaded == snapshot
@@ -79,6 +82,65 @@ def test_checkpoint_codec_is_stable_round_trips_and_uses_utc(tmp_path):
     with pytest.raises(CheckpointDecodeError) as invalid_timezone:
         codec.seal(naive)
     assert invalid_timezone.value.code == "checkpoint_datetime_not_utc"
+
+
+def test_checkpoint_codec_reads_v1_without_fabricating_recovery_evidence(tmp_path):
+    codec = CheckpointCodec()
+    current = _snapshot(_context(tmp_path))
+    payload = current.model_dump(
+        mode="python",
+        exclude={
+            "schema_version",
+            "context_revision",
+            "activity_lease",
+            "task_verifier_kind",
+            "task_verifier_digest",
+            "task_recovery_capable",
+            "sanitized_task_hash",
+            "payload_hash",
+        },
+    )
+    legacy = codec.seal(
+        CheckpointSnapshotV1(
+            schema_version=1,
+            payload_hash="",
+            **payload,
+        )
+    )
+
+    loaded = codec.decode(codec.encode(legacy))
+
+    assert isinstance(loaded, CheckpointSnapshotV1)
+    assert loaded.schema_version == 1
+    assert not hasattr(loaded, "activity_lease")
+    assert not hasattr(loaded, "task_verifier_digest")
+
+
+def test_v2_task_verifier_is_domain_separated_for_non_sensitive_task(tmp_path):
+    task = "line one\r\nline two\n"
+    snapshot = _snapshot(_context(tmp_path, task=task))
+
+    assert snapshot.task_verifier_kind == TASK_VERIFIER_KIND
+    assert snapshot.task_verifier_digest == hashlib.sha256(
+        b"minicode:task-verifier:v2\0" + task.encode("utf-8")
+    ).hexdigest()
+    assert snapshot.task_recovery_capable is True
+
+
+def test_v2_sensitive_task_never_persists_raw_task_digest(tmp_path):
+    task = "use token=synthetic-sensitive-value"
+    raw_digest = hashlib.sha256(
+        b"minicode:task-verifier:v2\0" + task.encode("utf-8")
+    ).hexdigest()
+
+    encoded = CheckpointCodec().encode(_snapshot(_context(tmp_path, task=task)))
+    payload = json.loads(encoded)
+
+    assert payload["task_recovery_capable"] is False
+    assert payload["task_verifier_digest"] is None
+    assert payload["task_verifier_kind"] == "redacted_task_unverifiable_v1"
+    assert raw_digest not in encoded
+    assert "synthetic-sensitive-value" not in encoded
 
 
 def test_checkpoint_codec_rejects_tampering_unknown_schema_and_corrupt_json(tmp_path):

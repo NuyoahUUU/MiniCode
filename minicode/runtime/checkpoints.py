@@ -8,18 +8,24 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from minicode.agent.state import RunStatus
 from minicode.runtime.run_context import ActiveSkillSnapshot, RunContext
+from minicode.runtime.run_lease import RunLeaseCheckpointEvidence
 from minicode.runtime.tool_ledger import ToolCallRecord
 from minicode.security.redaction import Redactor
 from minicode.trace.logger import JSONLTraceLogger
 
 
-CHECKPOINT_SCHEMA_VERSION = 1
+CHECKPOINT_SCHEMA_V1 = 1
+CHECKPOINT_SCHEMA_VERSION = 2
+TASK_VERIFIER_KIND = "sha256_utf8_domain_separated_v1"
+SENSITIVE_TASK_VERIFIER_KIND = "redacted_task_unverifiable_v1"
+TASK_VERIFIER_PREFIX = b"minicode:task-verifier:v2\0"
+SANITIZED_TASK_PREFIX = b"minicode:sanitized-task:v2\0"
 
 
 class CheckpointBoundary(StrEnum):
@@ -70,10 +76,9 @@ class TerminationSummarySnapshot(BaseModel):
     last_tool_call_id: str | None = None
 
 
-class CheckpointSnapshot(BaseModel):
+class _CheckpointSnapshotBase(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: int
     checkpoint_id: str
     sequence: int
     session_id: str
@@ -98,6 +103,23 @@ class CheckpointSnapshot(BaseModel):
     payload_hash: str
 
 
+class CheckpointSnapshotV1(_CheckpointSnapshotBase):
+    schema_version: Literal[1]
+
+
+class CheckpointSnapshotV2(_CheckpointSnapshotBase):
+    schema_version: Literal[2]
+    context_revision: int
+    activity_lease: RunLeaseCheckpointEvidence
+    task_verifier_kind: str
+    task_verifier_digest: str | None
+    task_recovery_capable: bool
+    sanitized_task_hash: str
+
+
+CheckpointSnapshot: TypeAlias = CheckpointSnapshotV1 | CheckpointSnapshotV2
+
+
 class CheckpointDecodeError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         self.code = code
@@ -114,7 +136,10 @@ class CheckpointCodec:
         previous_checkpoint_id: str | None,
         redactor: Redactor,
     ) -> CheckpointSnapshot:
-        sanitized_task = str(redactor.redact_text(context.task).sanitized)
+        task_bytes = context.task.encode("utf-8")
+        task_redaction = redactor.redact_text(context.task)
+        sanitized_task = str(task_redaction.sanitized)
+        task_recovery_capable = task_redaction.redaction_count == 0
         permission = redactor.redact_value(
             context.permission_summary.__dict__
         ).sanitized
@@ -126,7 +151,7 @@ class CheckpointCodec:
         context_summary = redactor.redact_value(
             context.context_state_summary
         ).sanitized
-        snapshot = CheckpointSnapshot(
+        snapshot = CheckpointSnapshotV2(
             schema_version=CHECKPOINT_SCHEMA_VERSION,
             checkpoint_id=f"checkpoint_{uuid.uuid4().hex}",
             sequence=sequence,
@@ -165,6 +190,25 @@ class CheckpointCodec:
             checkpoint_degraded=context.checkpoint_degraded,
             previous_checkpoint_id=previous_checkpoint_id,
             payload_hash="",
+            context_revision=context.revision,
+            activity_lease=(
+                context.activity_lease_evidence
+                or RunLeaseCheckpointEvidence.unavailable()
+            ),
+            task_verifier_kind=(
+                TASK_VERIFIER_KIND
+                if task_recovery_capable
+                else SENSITIVE_TASK_VERIFIER_KIND
+            ),
+            task_verifier_digest=(
+                _sha256_bytes(TASK_VERIFIER_PREFIX + task_bytes)
+                if task_recovery_capable
+                else None
+            ),
+            task_recovery_capable=task_recovery_capable,
+            sanitized_task_hash=_sha256_bytes(
+                SANITIZED_TASK_PREFIX + sanitized_task.encode("utf-8")
+            ),
         )
         return self.sanitize_and_seal(snapshot, redactor)
 
@@ -181,9 +225,8 @@ class CheckpointCodec:
         payload = snapshot.model_dump(mode="json", exclude={"payload_hash"})
         sanitized = redactor.redact_value(payload).sanitized
         try:
-            normalized = CheckpointSnapshot.model_validate(
-                {**sanitized, "payload_hash": ""}
-            )
+            model = _snapshot_model_for_version(snapshot.schema_version)
+            normalized = model.model_validate({**sanitized, "payload_hash": ""})
         except ValidationError as exc:
             raise CheckpointDecodeError(
                 "invalid_checkpoint_payload",
@@ -213,17 +256,19 @@ class CheckpointCodec:
                 "corrupt_checkpoint_json",
                 "Checkpoint JSON must contain an object.",
             )
-        if payload.get("schema_version") != CHECKPOINT_SCHEMA_VERSION:
+        schema_version = payload.get("schema_version")
+        if schema_version not in {CHECKPOINT_SCHEMA_V1, CHECKPOINT_SCHEMA_VERSION}:
             raise CheckpointDecodeError(
                 "unsupported_checkpoint_schema",
-                f"Unsupported checkpoint schema: {payload.get('schema_version')!r}.",
+                f"Unsupported checkpoint schema: {schema_version!r}.",
             )
         try:
-            snapshot = CheckpointSnapshot.model_validate(payload)
+            model = _snapshot_model_for_version(int(schema_version))
+            snapshot = model.model_validate(payload)
         except ValidationError as exc:
             raise CheckpointDecodeError(
                 "invalid_checkpoint_payload",
-                "Checkpoint payload does not match schema v1.",
+                f"Checkpoint payload does not match schema v{schema_version}.",
             ) from exc
         if snapshot.payload_hash != self.seal(snapshot).payload_hash:
             raise CheckpointDecodeError(
@@ -472,6 +517,23 @@ def _payload_hash(payload: dict[str, Any]) -> str:
 
 def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _sha256_bytes(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def _snapshot_model_for_version(
+    schema_version: int,
+) -> type[CheckpointSnapshotV1] | type[CheckpointSnapshotV2]:
+    if schema_version == CHECKPOINT_SCHEMA_V1:
+        return CheckpointSnapshotV1
+    if schema_version == CHECKPOINT_SCHEMA_VERSION:
+        return CheckpointSnapshotV2
+    raise CheckpointDecodeError(
+        "unsupported_checkpoint_schema",
+        f"Unsupported checkpoint schema: {schema_version!r}.",
+    )
 
 
 def _utc_now() -> datetime:

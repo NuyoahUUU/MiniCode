@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from minicode.agent.models import AgentStep
 from minicode.agent.state import RunState, RunStatus, StepIdentity, TERMINAL_STATUSES
+from minicode.runtime.run_lease import RunLeaseCheckpointEvidence
 from minicode.skills.models import SkillDefinition
 
 
@@ -182,6 +183,10 @@ class RunContext:
         repr=False,
     )
     _current_step: StepIdentity | None = field(default=None, repr=False)
+    _activity_lease_evidence: RunLeaseCheckpointEvidence | None = field(
+        default=None,
+        repr=False,
+    )
 
     @classmethod
     def create(
@@ -246,6 +251,17 @@ class RunContext:
     @property
     def current_step(self) -> StepIdentity | None:
         return self._current_step
+
+    @property
+    def activity_lease_evidence(self) -> RunLeaseCheckpointEvidence | None:
+        return self._activity_lease_evidence
+
+    def set_activity_lease_evidence(
+        self,
+        evidence: RunLeaseCheckpointEvidence,
+    ) -> None:
+        self._activity_lease_evidence = evidence
+        self._touch()
 
     def begin_step(self, step_index: int) -> StepIdentity:
         self._current_step = self.state.begin_step(step_index)
