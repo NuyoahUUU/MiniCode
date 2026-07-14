@@ -142,6 +142,44 @@ class EvalDatasetManifest(_EvalContract):
         return self
 
 
+class EvalSuiteDatasetRef(_EvalContract):
+    manifest_path: str
+    dataset_id: str = Field(pattern=_IDENTIFIER_PATTERN)
+    dataset_version: str = Field(pattern=_SEMVER_PATTERN)
+    dataset_digest: str = Field(pattern=_SHA256_PATTERN)
+
+    _validate_manifest_path = field_validator("manifest_path")(
+        _safe_relative_path
+    )
+
+
+class EvalSuiteManifest(_EvalContract):
+    """Additive suite identity over existing C2.1 dataset manifests."""
+
+    schema_version: SchemaVersion = 1
+    manifest_kind: Literal["SUITE"] = "SUITE"
+    suite_id: str = Field(pattern=_IDENTIFIER_PATTERN)
+    suite_version: str = Field(pattern=_SEMVER_PATTERN)
+    runtime_contract_version: Literal["minicode-runtime-contract-v1"]
+    capability_contract_version: Literal[
+        "minicode-capability-contract-v1"
+    ]
+    datasets: tuple[EvalSuiteDatasetRef, ...] = Field(min_length=1)
+    suite_digest: str = Field(pattern=_SHA256_PATTERN)
+
+    @model_validator(mode="after")
+    def _validate_suite_contract(self) -> "EvalSuiteManifest":
+        _require_unique(
+            tuple(item.manifest_path for item in self.datasets),
+            label="suite dataset manifest paths",
+        )
+        _require_unique(
+            tuple(item.dataset_id for item in self.datasets),
+            label="suite dataset IDs",
+        )
+        return self
+
+
 class _EvalCaseBase(_EvalContract):
     schema_version: SchemaVersion = 1
     case_id: str = Field(pattern=_IDENTIFIER_PATTERN)

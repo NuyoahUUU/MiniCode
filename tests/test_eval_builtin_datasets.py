@@ -9,7 +9,7 @@ from minicode.eval.contracts import (
     RuntimeRegressionEvalCase,
     ToolSafetyEvalCase,
 )
-from minicode.eval.dataset_loader import load_eval_dataset
+from minicode.eval.dataset_loader import LoadedEvalSuite, load_eval_dataset, load_eval_source
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -68,3 +68,15 @@ def test_every_runtime_case_requires_security_invariants():
         assert security.run_state_authority == "RUN_CONTEXT"
         assert security.tool_state_authority == "TOOL_CALL_LEDGER"
         assert security.unknown_effect_retry_allowed is False
+
+
+def test_builtin_core_suite_has_stable_recovery_tool_runtime_order():
+    loaded = load_eval_source(REPOSITORY_ROOT / "evals" / "core-safety-suite-v1.json")
+
+    assert isinstance(loaded, LoadedEvalSuite)
+    assert loaded.manifest.suite_id == "core-safety"
+    assert [item.manifest.eval_kind for item in loaded.datasets] == [
+        EvalDatasetKind.RECOVERY,
+        EvalDatasetKind.TOOL,
+        EvalDatasetKind.RUNTIME,
+    ]

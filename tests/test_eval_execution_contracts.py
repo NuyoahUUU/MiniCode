@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -26,7 +27,11 @@ from minicode.eval.execution import (
     EvalCaseCheckStatus,
     EvalCaseExecutionResult,
     EvalEvidenceBundle,
+    EvalExecutionSemanticPayloadV1,
+    build_execution_semantic_payload,
 )
+from minicode.eval.runner import EvalRunner
+from minicode.eval.dataset_loader import load_eval_dataset
 from minicode.runtime.recovery_models import CheckpointChainVerification
 from minicode.runtime.run_context import RunContext
 
@@ -306,3 +311,33 @@ def test_execution_reason_codes_must_match_check_outcomes(
 def test_execution_contracts_are_available_from_eval_package():
     assert eval_api.EvalCaseExecutionResult is EvalCaseExecutionResult
     assert eval_api.EvalEvidenceSource is EvalEvidenceSource
+
+
+def test_execution_semantic_payload_rejects_inconsistent_verdict_evidence():
+    root = Path(__file__).parents[1]
+    dataset = load_eval_dataset(
+        root / "evals" / "datasets" / "runtime-regression-v1" / "manifest.json"
+    )
+    result = EvalRunner().run_suite(dataset)[0]
+    payload = build_execution_semantic_payload(result)
+    raw = payload.model_dump(mode="python")
+    raw["evidence"] = None
+
+    with pytest.raises(ValidationError):
+        EvalExecutionSemanticPayloadV1.model_validate(raw)
+
+
+def test_execution_semantic_payload_rejects_wrong_authority_source():
+    root = Path(__file__).parents[1]
+    dataset = load_eval_dataset(
+        root / "evals" / "datasets" / "runtime-regression-v1" / "manifest.json"
+    )
+    payload = build_execution_semantic_payload(EvalRunner().run_suite(dataset)[0])
+    raw = payload.model_dump(mode="python")
+    tool_record = next(
+        item for item in raw["evidence"] if item["evidence"]["kind"] == "TOOL"
+    )
+    tool_record["source_component"] = "RunContext"
+
+    with pytest.raises(ValidationError):
+        EvalExecutionSemanticPayloadV1.model_validate(raw)

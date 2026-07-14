@@ -12,6 +12,7 @@ from typing import Mapping, Sequence
 from minicode.eval.contracts import (
     EvalCase,
     EvalDatasetManifest,
+    EvalSuiteManifest,
     validate_eval_case,
 )
 
@@ -31,6 +32,7 @@ _DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 _FILE_FLAGS = os.O_RDONLY | _NOFOLLOW | _CLOEXEC
 _DIRECTORY_FLAGS = os.O_RDONLY | _DIRECTORY | _NOFOLLOW | _CLOEXEC
 _HASH_DOMAIN = b"minicode:eval-dataset:v1\0"
+_SUITE_HASH_DOMAIN = b"minicode:eval-suite:v1\0"
 
 
 class EvalDatasetError(ValueError):
@@ -54,6 +56,108 @@ class LoadedEvalDataset:
     cases: tuple[EvalCase, ...]
     fixture_files: tuple[LoadedFixtureFile, ...]
     dataset_content_sha256: str
+
+
+@dataclass(frozen=True)
+class LoadedEvalSuite:
+    root: Path
+    manifest: EvalSuiteManifest
+    datasets: tuple[LoadedEvalDataset, ...]
+
+
+LoadedEvalSource = LoadedEvalDataset | LoadedEvalSuite
+
+
+def compute_suite_digest(manifest: EvalSuiteManifest) -> str:
+    semantic = manifest.model_dump(
+        mode="json",
+        exclude={"suite_digest"},
+    )
+    encoded = json.dumps(
+        semantic,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(_SUITE_HASH_DOMAIN + encoded).hexdigest()
+
+
+def load_eval_source(manifest_path: Path | str) -> LoadedEvalSource:
+    candidate = Path(manifest_path).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    root_fd = _open_root_directory(candidate.parent)
+    try:
+        raw = _read_relative_file(
+            root_fd,
+            candidate.name,
+            limit=MAX_MANIFEST_BYTES,
+            label="manifest",
+        )
+    finally:
+        os.close(root_fd)
+    try:
+        decoded = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise EvalDatasetError(
+            "manifest_schema_invalid",
+            "Eval source manifest does not satisfy its schema.",
+        ) from exc
+    if isinstance(decoded, dict) and decoded.get("manifest_kind") == "SUITE":
+        return load_eval_suite(candidate)
+    return load_eval_dataset(candidate)
+
+
+def load_eval_suite(manifest_path: Path | str) -> LoadedEvalSuite:
+    candidate = Path(manifest_path).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    root = candidate.parent
+    root_fd = _open_root_directory(root)
+    try:
+        manifest_bytes = _read_relative_file(
+            root_fd,
+            candidate.name,
+            limit=MAX_MANIFEST_BYTES,
+            label="manifest",
+        )
+    finally:
+        os.close(root_fd)
+    try:
+        manifest = EvalSuiteManifest.model_validate_json(manifest_bytes)
+    except (ValueError, RecursionError) as exc:
+        raise EvalDatasetError(
+            "suite_manifest_schema_invalid",
+            "Eval suite manifest does not satisfy its schema.",
+        ) from exc
+    if compute_suite_digest(manifest) != manifest.suite_digest:
+        raise EvalDatasetError(
+            "suite_hash_mismatch",
+            "Eval suite manifest does not match suite_digest.",
+        )
+    loaded: list[LoadedEvalDataset] = []
+    for reference in manifest.datasets:
+        dataset = load_eval_dataset(root / reference.manifest_path)
+        identity_matches = (
+            dataset.manifest.dataset_id == reference.dataset_id
+            and dataset.manifest.dataset_version == reference.dataset_version
+            and dataset.dataset_content_sha256 == reference.dataset_digest
+            and dataset.manifest.runtime_contract_version
+            == manifest.runtime_contract_version
+            and dataset.manifest.capability_contract_version
+            == manifest.capability_contract_version
+        )
+        if not identity_matches:
+            raise EvalDatasetError(
+                "suite_dataset_identity_mismatch",
+                "Loaded dataset identity does not match its suite reference.",
+            )
+        loaded.append(dataset)
+    return LoadedEvalSuite(
+        root=root,
+        manifest=manifest,
+        datasets=tuple(loaded),
+    )
 
 
 def compute_dataset_content_sha256(

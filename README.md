@@ -325,6 +325,7 @@ minicode/security       Permission & Security
 minicode/trace          JSONL Trace
 minicode/eval           Typed Eval evidence, safe datasets, deterministic execution
 evals/datasets          Hash-locked synthetic offline Eval datasets
+evals/*.json            Versioned suite manifests over ordered datasets
 ```
 
 See [docs/project_structure.md](docs/project_structure.md) for the mapping from resume bullets to code modules.
@@ -846,6 +847,42 @@ See [P1-C2.2 Deterministic Eval Execution](P1C22_DETERMINISTIC_EVAL_EXECUTION.md
 for isolated fixture materialization, capability-based adapters, authoritative
 evidence provenance, case-level checks, and execution semantic hash rules.
 
+## Deterministic Offline Eval Reports
+
+P1-C2.3 runs exactly one hash-validated dataset or versioned suite source and
+writes a canonical JSON report to an explicit relative path:
+
+```bash
+minicode eval run evals/core-safety-suite-v1.json \
+  --workspace . \
+  --output reports/core-safety.json
+
+minicode eval verify-report reports/core-safety.json
+```
+
+`--output` is required. It must remain inside the selected workspace; parent
+and target symlinks, path traversal, non-regular targets, and existing files are
+rejected. The writer uses descriptor-based no-follow access, an owner-only
+temporary file, fsync, atomic no-replace publication, and a read-after-write
+hash verification.
+
+Reports contain dataset-scoped Recovery, Tool Safety, and Runtime Regression
+metrics. ERROR and SKIPPED cases remain visible but are excluded from behavior
+accuracy denominators. Ratios are exact integer numerator/denominator pairs;
+zero denominators are `SKIPPED`, never fabricated as zero or one hundred
+percent. Skill metrics are explicitly `NOT_AVAILABLE` in this version.
+
+`report_id` is derived from `report_semantic_hash`; `generation_id` and
+`created_at` identify one generation activity and are excluded from semantic
+identity. `verify-report` checks schema, internal case completeness, execution
+semantic hashes, report semantic hash, report ID, and typed-contract
+self-consistency. It does not provide a digital signature, remote provenance,
+Git-commit authenticity, a baseline decision, or a Regression Gate result.
+
+See [P1-C2.3 Metrics and Canonical Eval Report](P1C23_METRICS_AND_REPORT.md)
+for metric IDs, scope contracts, hash semantics, CLI exit codes, security
+boundaries, and the C2.4 handoff.
+
 ## Makefile
 
 ```bash
@@ -896,11 +933,11 @@ safety checks, provider fallback, and a small pytest repair demo.
 - Streaming has no token/cost ledger and ToolCalls are not executed in parallel;
   extra provider proposals are not queued or executed.
 - Patch generation is limited to a known safe search/replace pattern.
-- P1-C2.2 adds an internal deterministic Eval Runner for the typed,
-  hash-locked Recovery/Tool/Runtime datasets. It still has no Metrics, report
-  aggregation, baseline comparison, Regression Gate implementation, Skill
-  Routing execution, Dashboard, Trace browser, online Eval, real-Provider
-  Gate, or LLM judge.
+- P1-C2.3 adds pure dataset-scoped metrics and canonical local reports over the
+  deterministic, hash-locked Recovery/Tool/Runtime datasets. It still has no
+  baseline comparison, Regression Gate implementation, Skill Routing
+  execution, Dashboard, Trace browser, online Eval, real-Provider Gate, or LLM
+  judge.
 - Memory search uses simple keywords instead of embeddings.
 - The current execution backend is process hardening, not an OS/container
   sandbox. It does not enforce network denial or a read-only host filesystem;

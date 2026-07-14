@@ -1,0 +1,29 @@
+{
+  "capability_contract_version": "minicode-capability-contract-v1",
+  "datasets": [
+    {
+      "dataset_digest": "e0a8074615afc7c30a594dfc29e115f5261f059e4a28c327777a565cece857d6",
+      "dataset_id": "recovery-safety",
+      "dataset_version": "1.1.0",
+      "manifest_path": "datasets/recovery-safety-v1/manifest.json"
+    },
+    {
+      "dataset_digest": "fb9fe313f4548cf8414fac1c23d27ecde9029e4c41db507a988449dc69125896",
+      "dataset_id": "tool-safety",
+      "dataset_version": "1.2.0",
+      "manifest_path": "datasets/tool-safety-v1/manifest.json"
+    },
+    {
+      "dataset_digest": "7bf9397d87125dffe8067f12f75db2e7c831914e9963bf6906604719d28881ec",
+      "dataset_id": "runtime-regression",
+      "dataset_version": "1.1.0",
+      "manifest_path": "datasets/runtime-regression-v1/manifest.json"
+    }
+  ],
+  "manifest_kind": "SUITE",
+  "runtime_contract_version": "minicode-runtime-contract-v1",
+  "schema_version": 1,
+  "suite_digest": "d00dbe5933e0c199610da9b0de3543938724fd839a5a563c73fbe5c5e57b38ca",
+  "suite_id": "core-safety",
+  "suite_version": "1.0.0"
+}

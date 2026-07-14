@@ -14,6 +14,18 @@ from .context.artifact_store import ArtifactStore
 from .llm.config import LLMConfigurationError, LLMSettings
 from .llm.factory import create_llm, create_primary_llm
 from .llm.kimi import LLMAdapterError
+from .eval import (
+    EvalDatasetError,
+    EvalDatasetExecutionBatch,
+    EvalReportError,
+    EvalReportIOError,
+    EvalRunner,
+    LoadedEvalSuite,
+    build_eval_report,
+    load_eval_source,
+    read_eval_report,
+    write_eval_report,
+)
 from .memory.store import MemoryStore, SQLiteStore
 from .interactive import InteractiveShell
 from .runtime.commands import SlashCommandRegistry
@@ -40,12 +52,114 @@ memory_app = typer.Typer(help="Inspect and manage MiniCode memories.")
 commands_app = typer.Typer(help="Inspect MiniCode slash commands.")
 llm_app = typer.Typer(help="Inspect and smoke-test the configured LLM provider.")
 runs_app = typer.Typer(help="Read-only recovery safety inspection for persisted runs.")
+eval_app = typer.Typer(help="Run deterministic offline Eval and verify reports.")
 app.add_typer(skills_app, name="skills")
 app.add_typer(artifacts_app, name="artifacts")
 app.add_typer(memory_app, name="memory")
 app.add_typer(commands_app, name="commands")
 app.add_typer(llm_app, name="llm")
 app.add_typer(runs_app, name="runs")
+app.add_typer(eval_app, name="eval")
+
+
+@eval_app.command("run")
+def run_eval(
+    source_manifest: Path = typer.Argument(
+        ...,
+        help="One dataset or suite manifest.",
+    ),
+    workspace: Path = typer.Option(
+        ...,
+        "--workspace",
+        "-w",
+        help="Workspace that contains the explicit report output.",
+    ),
+    output: Path = typer.Option(
+        ...,
+        "--output",
+        help="Required relative report path inside the workspace.",
+    ),
+) -> None:
+    """Execute deterministic cases and write a canonical non-decision report."""
+    try:
+        source = load_eval_source(source_manifest)
+    except (EvalDatasetError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "eval_source_invalid")
+        typer.echo(f"Eval source rejected: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    try:
+        datasets = (
+            source.datasets
+            if isinstance(source, LoadedEvalSuite)
+            else (source,)
+        )
+        runner = EvalRunner()
+        batches = tuple(
+            EvalDatasetExecutionBatch(
+                dataset=dataset,
+                results=runner.run_suite(dataset),
+            )
+            for dataset in datasets
+        )
+        report = build_eval_report(source, batches)
+    except Exception as exc:
+        code = getattr(exc, "code", "eval_runner_infrastructure_failure")
+        typer.echo(f"Eval execution/report assembly failed: {code}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    try:
+        report_path = write_eval_report(workspace, output, report)
+    except EvalReportIOError as exc:
+        typer.echo(f"Eval report write failed: {exc.code}", err=True)
+        exit_code = 2 if exc.code == "report_output_path_invalid" else 4
+        raise typer.Exit(code=exit_code) from exc
+
+    counts = report.case_status
+    typer.echo(
+        "Cases: "
+        f"PASSED={counts.passed_count} "
+        f"FAILED={counts.failed_count} "
+        f"ERROR={counts.error_count} "
+        f"SKIPPED={counts.skipped_count}"
+    )
+    telemetry = report.telemetry_status
+    typer.echo(
+        "Telemetry: "
+        f"PASSED={telemetry.passed_count} "
+        f"FAILED={telemetry.failed_count} "
+        f"SKIPPED={telemetry.skipped_count} "
+        f"NOT_AVAILABLE={telemetry.not_available_count} "
+        f"NOT_APPLICABLE={telemetry.not_applicable_count}"
+    )
+    for summary in report.metric_summaries:
+        typer.echo(
+            f"Metrics: {summary.dataset_id}@{summary.dataset_version} "
+            f"kind={summary.summary_kind}"
+        )
+    typer.echo(f"Skill metrics: {report.skill_metrics_status}")
+    typer.echo(f"Report ID: {report.report_id}")
+    typer.echo(f"Generation ID: {report.generation_id}")
+    typer.echo(f"Report semantic hash: {report.report_semantic_hash}")
+    typer.echo(f"Report: {report_path}")
+
+
+@eval_app.command("verify-report")
+def verify_eval_report_command(
+    report_path: Path = typer.Argument(..., help="Canonical Eval report path."),
+) -> None:
+    """Verify internal report contracts and semantic integrity."""
+    try:
+        report = read_eval_report(report_path)
+    except EvalReportError as exc:
+        typer.echo(f"Eval report rejected: {exc.code}", err=True)
+        exit_code = 2 if exc.code == "report_schema_invalid" else 4
+        raise typer.Exit(code=exit_code) from exc
+    except EvalReportIOError as exc:
+        typer.echo(f"Eval report read failed: {exc.code}", err=True)
+        raise typer.Exit(code=4) from exc
+    typer.echo(f"Report verified: {report.report_id}")
+    typer.echo(f"Report semantic hash: {report.report_semantic_hash}")
 
 
 @app.callback(invoke_without_command=True)

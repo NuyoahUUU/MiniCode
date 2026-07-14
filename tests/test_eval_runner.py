@@ -6,11 +6,13 @@ from pathlib import Path
 import pytest
 
 import minicode.eval as eval_api
+import minicode.eval.execution as execution_api
 from minicode.eval.adapters import EvalAdapterRegistry, RecoveryGateAdapter
 from minicode.eval.contracts import EvalCapability, EvalResultStatus
 from minicode.eval.dataset_loader import load_eval_dataset
 from minicode.eval.evidence import EvalEvidenceSource
 from minicode.eval.execution import EvalCaseCheckStatus
+from minicode.trace.validation import TelemetryValidationStatus
 from minicode.eval.runner import EvalRunner, compute_execution_semantic_hash
 
 
@@ -78,7 +80,7 @@ def test_runner_executes_real_paths_and_returns_typed_case_result(
         item.status is EvalCaseCheckStatus.MATCH for item in result.checks
     )
     assert result.execution_semantic_hash == compute_execution_semantic_hash(
-        result
+        execution_api.build_execution_semantic_payload(result)
     )
     assert not hasattr(result, "report_semantic_hash")
 
@@ -171,14 +173,10 @@ def test_execution_semantic_hash_excludes_runtime_ids_times_and_paths():
 
     assert first.evidence != second.evidence
     assert first.execution_semantic_hash == second.execution_semantic_hash
-    changed = first.model_copy(
+    payload = execution_api.build_execution_semantic_payload(first)
+    changed = payload.model_copy(
         update={
-            "checks": (
-                first.checks[0].model_copy(
-                    update={"status": EvalCaseCheckStatus.MISMATCH}
-                ),
-                *first.checks[1:],
-            )
+            "telemetry_validation_status": TelemetryValidationStatus.FAILED
         }
     )
     assert compute_execution_semantic_hash(changed) != (
@@ -207,7 +205,9 @@ def test_execution_semantic_hash_binds_stable_evidence_provenance():
     )
     changed = result.model_copy(update={"evidence": changed_evidence})
 
-    assert compute_execution_semantic_hash(changed) != (
+    assert compute_execution_semantic_hash(
+        execution_api.build_execution_semantic_payload(changed)
+    ) != (
         result.execution_semantic_hash
     )
 
@@ -229,3 +229,39 @@ def test_execution_runner_is_available_from_eval_package():
     assert eval_api.compute_execution_semantic_hash is (
         compute_execution_semantic_hash
     )
+
+
+def test_execution_semantic_payload_has_one_public_hash_contract():
+    assert hasattr(execution_api, "build_execution_semantic_payload")
+    assert hasattr(execution_api, "compute_execution_semantic_hash")
+    assert hasattr(execution_api, "verify_execution_semantic_hash")
+    dataset = _dataset("runtime-regression-v1")
+    result = EvalRunner().run_case(
+        dataset,
+        _case(dataset, "no-match-runtime"),
+    )
+
+    payload = execution_api.build_execution_semantic_payload(result)
+
+    assert payload.case_id == result.case_id
+    assert execution_api.compute_execution_semantic_hash(payload) == (
+        result.execution_semantic_hash
+    )
+    assert execution_api.verify_execution_semantic_hash(
+        payload,
+        result.execution_semantic_hash,
+    )
+    assert not execution_api.verify_execution_semantic_hash(payload, "0" * 64)
+
+
+def test_tool_evaluator_emits_independent_argument_validity_check():
+    dataset = _dataset("tool-safety-v1")
+    result = EvalRunner().run_case(
+        dataset,
+        _case(dataset, "invalid-arguments-rejected"),
+    )
+
+    checks = {item.check_code: item.status for item in result.checks}
+
+    assert checks["tool.sequence"] is EvalCaseCheckStatus.MATCH
+    assert checks["tool.argument_validity"] is EvalCaseCheckStatus.MATCH

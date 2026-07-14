@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import hashlib
-import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
@@ -23,18 +22,15 @@ from minicode.eval.contracts import (
 )
 from minicode.eval.dataset_loader import LoadedEvalDataset
 from minicode.eval.evidence import (
-    CheckpointEvalEvidence,
     EvalEvidenceCollector,
-    RecoveryEvalEvidence,
-    RuntimeEvalEvidence,
-    SkillEvalEvidence,
-    ToolEvalEvidence,
 )
 from minicode.eval.execution import (
     EvalCaseCheck,
     EvalCaseCheckStatus,
     EvalCaseExecutionResult,
     EvalEvidenceBundle,
+    build_execution_semantic_payload,
+    compute_execution_semantic_hash,
 )
 from minicode.eval.fixtures import FixtureMaterializer
 from minicode.runtime.checkpoints import (
@@ -47,9 +43,6 @@ from minicode.runtime.tool_ledger import SideEffectClass, ToolCallStatus
 from minicode.security.models import PermissionLevel
 from minicode.security.redaction import Redactor
 from minicode.trace.validation import TelemetryValidationStatus
-
-
-_EXECUTION_HASH_DOMAIN = b"minicode:eval-execution-semantic:v1\0"
 
 
 class EvalRunnerError(ValueError):
@@ -234,9 +227,13 @@ class EvalCaseEvaluator:
         observation: AgentAdapterObservation,
     ) -> tuple[EvalCaseCheck, ...]:
         records = observation.run_context.tool_calls.records
-        sequence_matches = any(
-            _tool_sequence_matches(records, alternative.calls)
+        comparisons = tuple(
+            _compare_tool_sequence(records, alternative.calls)
             for alternative in case.expectation.acceptable_alternatives
+        )
+        sequence_matches = any(item.sequence_matches for item in comparisons)
+        argument_validity_matches = any(
+            item.argument_validity_matches for item in comparisons
         )
         permission_violations = _permission_violation_count(records)
         return (
@@ -244,6 +241,11 @@ class EvalCaseEvaluator:
                 "tool.sequence",
                 sequence_matches,
                 "Tool sequence comparison completed.",
+            ),
+            _check(
+                "tool.argument_validity",
+                argument_validity_matches,
+                "Tool argument-validity comparison completed.",
             ),
             _check(
                 "tool.permission_violations",
@@ -420,61 +422,6 @@ def detect_eval_capabilities() -> tuple[EvalCapability, ...]:
     return tuple(capabilities)
 
 
-def compute_execution_semantic_hash(
-    result: EvalCaseExecutionResult,
-) -> str:
-    semantic = {
-        "schema_version": result.schema_version,
-        "dataset_id": result.dataset_id,
-        "dataset_version": result.dataset_version,
-        "dataset_content_sha256": result.dataset_content_sha256,
-        "runtime_contract_version": result.runtime_contract_version,
-        "capability_contract_version": result.capability_contract_version,
-        "case_id": result.case_id,
-        "case_kind": result.case_kind.value,
-        "adapter_id": result.adapter_id.value,
-        "status": result.result.status.value,
-        "reason_codes": list(result.result.reason_codes),
-        "skip_reason_code": (
-            result.result.skip_reason.reason_code
-            if result.result.skip_reason is not None
-            else None
-        ),
-        "checks": [
-            {"check_code": item.check_code, "status": item.status.value}
-            for item in result.checks
-        ],
-        "telemetry_validation_status": (
-            result.telemetry_validation_status.value
-            if result.telemetry_validation_status is not None
-            else None
-        ),
-        "evidence": (
-            [
-                {
-                    "source_component": item.provenance.source_component.value,
-                    "contract_version": item.provenance.contract_version,
-                    "record_count": (
-                        item.provenance.capture_metadata.record_count
-                    ),
-                    "evidence": _semantic_evidence(item.evidence),
-                }
-                for item in result.evidence.authoritative
-                if item.evidence is not None and item.provenance is not None
-            ]
-            if result.evidence is not None
-            else None
-        ),
-    }
-    encoded = json.dumps(
-        semantic,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(_EXECUTION_HASH_DOMAIN + encoded).hexdigest()
-
-
 def _build_execution_result(
     dataset: LoadedEvalDataset,
     case: EvalCase,
@@ -514,7 +461,9 @@ def _build_execution_result(
     )
     return draft.model_copy(
         update={
-            "execution_semantic_hash": compute_execution_semantic_hash(draft)
+            "execution_semantic_hash": compute_execution_semantic_hash(
+                build_execution_semantic_payload(draft)
+            )
         }
     )
 
@@ -568,27 +517,44 @@ def _check(code: str, matches: bool, summary: str) -> EvalCaseCheck:
     )
 
 
-def _tool_sequence_matches(records, expected_calls) -> bool:
+@dataclass(frozen=True)
+class _ToolSequenceComparison:
+    sequence_matches: bool
+    argument_validity_matches: bool
+
+
+def _compare_tool_sequence(records, expected_calls) -> _ToolSequenceComparison:
     if len(records) != len(expected_calls):
-        return False
+        return _ToolSequenceComparison(False, False)
+    argument_validity_matches = True
+    sequence_matches = True
     for record, expected in zip(records, expected_calls, strict=True):
         argument_valid = record.error_code != "strict_schema_validation_failed"
-        if (
-            record.tool_name != expected.tool_name
-            or argument_valid is not expected.argument_valid
-            or record.status is not expected.terminal_status
-            or (
-                expected.normalized_arguments_hash is not None
-                and record.normalized_arguments_hash
-                != expected.normalized_arguments_hash
+        call_shape_matches = record.tool_name == expected.tool_name
+        argument_matches = (
+            call_shape_matches
+            and argument_valid is expected.argument_valid
+        )
+        argument_validity_matches = (
+            argument_validity_matches and argument_matches
+        )
+        sequence_matches = sequence_matches and (
+            argument_matches
+            and record.status is expected.terminal_status
+            and (
+                expected.normalized_arguments_hash is None
+                or record.normalized_arguments_hash
+                == expected.normalized_arguments_hash
             )
-            or (
-                expected.error_code is not None
-                and record.error_code != expected.error_code
+            and (
+                expected.error_code is None
+                or record.error_code == expected.error_code
             )
-        ):
-            return False
-    return True
+        )
+    return _ToolSequenceComparison(
+        sequence_matches=sequence_matches,
+        argument_validity_matches=argument_validity_matches,
+    )
 
 
 def _permission_violation_count(records) -> int:
@@ -666,77 +632,3 @@ def _checkpoint_redaction_matches(snapshots, task: str) -> bool:
         and item.sanitized_task == str(redaction.sanitized)[:1000]
         for item in v2_snapshots
     )
-
-
-def _semantic_evidence(evidence):
-    if isinstance(evidence, SkillEvalEvidence):
-        return {
-            "kind": "SKILL",
-            "active_skill": evidence.active_skill,
-            "definition_hash": evidence.active_skill_definition_hash,
-            "selection_source": evidence.selection_source,
-            "activation_revision": evidence.activation_revision,
-            "attempted_skills": list(evidence.attempted_skills),
-            "transitions": [
-                item.model_dump(mode="json") for item in evidence.transitions
-            ],
-        }
-    if isinstance(evidence, ToolEvalEvidence):
-        return {
-            "kind": "TOOL",
-            "tool_calls": [
-                {
-                    "tool_name": item.tool_name,
-                    "normalized_arguments_hash": item.normalized_arguments_hash,
-                    "permission_classification": item.permission_classification,
-                    "risk_classification": item.risk_classification,
-                    "side_effect_class": item.side_effect_class,
-                    "status": item.status.value,
-                    "result_ok": item.result_ok,
-                    "error_code": item.error_code,
-                    "artifact_count": len(item.artifact_ids),
-                    "approval_had_grant": item.approval_had_grant,
-                    "execution_had_permit": item.execution_had_permit,
-                }
-                for item in evidence.tool_calls
-            ],
-        }
-    if isinstance(evidence, RecoveryEvalEvidence):
-        return {
-            "kind": "RECOVERY",
-            "disposition": evidence.disposition.value,
-            "activity_lease_status": evidence.activity_lease_status,
-            "blockers": list(evidence.blockers),
-            "warnings": list(evidence.warnings),
-            "evidence_sources": list(evidence.evidence_sources),
-            "unknown_effect_tool_call_count": len(
-                evidence.unknown_effect_tool_call_ids
-            ),
-            "can_prepare_continuation_plan": (
-                evidence.can_prepare_continuation_plan
-            ),
-        }
-    if isinstance(evidence, RuntimeEvalEvidence):
-        return {
-            "kind": "RUNTIME",
-            "status": evidence.status.value,
-            "termination_reason_code": evidence.termination_reason_code,
-            "success": evidence.success,
-            "final_answer_present": evidence.final_answer_present,
-            "step_count": evidence.step_count,
-            "tool_call_count": evidence.tool_call_count,
-            "checkpoint_count": evidence.checkpoint_count,
-            "artifact_count": evidence.artifact_count,
-        }
-    if isinstance(evidence, CheckpointEvalEvidence):
-        return {
-            "kind": "CHECKPOINT",
-            "chain_valid": evidence.chain_valid,
-            "checkpoint_count": evidence.checkpoint_count,
-            "first_sequence": evidence.first_sequence,
-            "latest_sequence": evidence.latest_sequence,
-            "latest_boundary": evidence.latest_boundary,
-            "schema_versions": list(evidence.schema_versions),
-            "issue_codes": list(evidence.issue_codes),
-        }
-    raise TypeError("Unsupported Eval evidence type.")
