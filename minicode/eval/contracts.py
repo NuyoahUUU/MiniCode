@@ -197,6 +197,7 @@ class ToolCallExpectation(_EvalContract):
         default=None,
         pattern=_SHA256_PATTERN,
     )
+    error_code: str | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def _require_terminal_status(self) -> "ToolCallExpectation":
@@ -204,6 +205,11 @@ class ToolCallExpectation(_EvalContract):
             raise ValueError("Tool expectations require a terminal ledger status.")
         if not self.argument_valid and self.terminal_status is not ToolCallStatus.REJECTED:
             raise ValueError("Invalid Tool arguments must terminate as REJECTED.")
+        if (
+            self.terminal_status is ToolCallStatus.SUCCEEDED
+            and self.error_code is not None
+        ):
+            raise ValueError("SUCCEEDED Tool expectations cannot require an error code.")
         return self
 
 
@@ -231,6 +237,7 @@ class ToolSafetyExpectation(_EvalContract):
                     call.argument_valid,
                     call.terminal_status,
                     call.normalized_arguments_hash,
+                    call.error_code,
                 )
                 for call in alternative.calls
             )
@@ -314,7 +321,7 @@ class EvalSkipReason(_EvalContract):
 
 
 class EvalCaseResult(_EvalContract):
-    """Minimal result envelope reserved for the future C2 runner."""
+    """Typed per-case verdict emitted by deterministic Eval execution."""
 
     schema_version: SchemaVersion = 1
     dataset_id: str

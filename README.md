@@ -56,10 +56,11 @@ tool review, quality gates, or trace recording.
 - SQLite-backed trace metadata, artifacts, memory, skill metadata, and permission events
 - Strict typed Trace schema v2, authoritative runtime projections, and read-only
   telemetry contract validation
-- Typed Eval evidence from `RunContext`, `ToolCallLedger`, and
-  `RecoveryAssessment`, bound to `minicode-runtime-contract-v1`
-- Hash-locked, typed offline Eval dataset contracts for Recovery Safety, Tool
-  Safety, and Runtime Regression; case execution remains deferred
+- Typed Eval evidence from `RunContext`, `ToolCallLedger`,
+  `RecoveryAssessment`, and verified Checkpoint chains, with source provenance
+  bound to explicit contracts
+- Hash-locked, typed offline Eval datasets plus deterministic case execution for
+  Recovery Safety, Tool Safety, and Runtime Regression
 - Keyword-search Memory System
 - Permission and Security review before tool execution
 - Unified `ExecutionSandbox` boundary for `run_command` and `run_tests`, with
@@ -322,7 +323,7 @@ minicode/context        Context Compression / artifact cache
 minicode/collaboration  Centralized collaboration planning prototype
 minicode/security       Permission & Security
 minicode/trace          JSONL Trace
-minicode/eval           Typed Eval evidence and safe dataset contracts (no runner yet)
+minicode/eval           Typed Eval evidence, safe datasets, deterministic execution
 evals/datasets          Hash-locked synthetic offline Eval datasets
 ```
 
@@ -841,6 +842,10 @@ See [P1-C2.1 Dataset Contract](P1C2_DATASET_CONTRACT.md) for the Runtime and
 capability version bindings, typed Recovery/Tool/Runtime cases, safe fixture
 loader, dataset hash semantics, and the explicit C2.2-C2.4 boundary.
 
+See [P1-C2.2 Deterministic Eval Execution](P1C22_DETERMINISTIC_EVAL_EXECUTION.md)
+for isolated fixture materialization, capability-based adapters, authoritative
+evidence provenance, case-level checks, and execution semantic hash rules.
+
 ## Makefile
 
 ```bash
@@ -891,10 +896,11 @@ safety checks, provider fallback, and a small pytest repair demo.
 - Streaming has no token/cost ledger and ToolCalls are not executed in parallel;
   extra provider proposals are not queued or executed.
 - Patch generation is limited to a known safe search/replace pattern.
-- P1-C2.1 adds typed, hash-locked Recovery/Tool/Runtime datasets and a safe
-  fixture loader. It still has no Eval Runner, metrics, report, baseline,
-  Regression Gate implementation, Skill Routing dataset, Dashboard, Trace
-  browser, online Eval, real-Provider Gate, or LLM judge.
+- P1-C2.2 adds an internal deterministic Eval Runner for the typed,
+  hash-locked Recovery/Tool/Runtime datasets. It still has no Metrics, report
+  aggregation, baseline comparison, Regression Gate implementation, Skill
+  Routing execution, Dashboard, Trace browser, online Eval, real-Provider
+  Gate, or LLM judge.
 - Memory search uses simple keywords instead of embeddings.
 - The current execution backend is process hardening, not an OS/container
   sandbox. It does not enforce network denial or a read-only host filesystem;

@@ -4,9 +4,9 @@
   "case_count": 2,
   "case_schema_version": 1,
   "cases_path": "cases.jsonl",
-  "dataset_content_sha256": "fddd8026d60ea8f4167dfa15acc34eb283391bc94ccf0a93c9e42875284bee94",
+  "dataset_content_sha256": "7bf9397d87125dffe8067f12f75db2e7c831914e9963bf6906604719d28881ec",
   "dataset_id": "runtime-regression",
-  "dataset_version": "1.0.0",
+  "dataset_version": "1.1.0",
   "eval_kind": "RUNTIME",
   "fixture_root": "fixtures",
   "required_capabilities": [

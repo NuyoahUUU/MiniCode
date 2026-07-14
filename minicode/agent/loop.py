@@ -100,8 +100,13 @@ class Agent:
         cls,
         workspace: Path,
         max_steps: int = DEFAULT_MAX_STEPS,
+        *,
+        llm_override: BaseLLM | None = None,
     ) -> "Agent":
-        session = RuntimeSession.create(workspace)
+        session = RuntimeSession.create(
+            workspace,
+            llm_override=llm_override,
+        )
         return cls(
             session=session,
             workspace=session.workspace,

@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Annotated, Literal, TypeAlias
+from typing import Annotated, Callable, Literal, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from minicode.agent.state import RunStatus
 from minicode.eval.contracts import RUNTIME_CONTRACT_VERSION, EvalResultStatus
-from minicode.runtime.recovery_models import RecoveryAssessment, RecoveryDisposition
+from minicode.runtime.recovery_models import (
+    CheckpointChainVerification,
+    RecoveryAssessment,
+    RecoveryDisposition,
+)
 from minicode.runtime.run_context import RunContext
 from minicode.runtime.tool_ledger import ToolCallLedger, ToolCallStatus
 
@@ -17,8 +22,33 @@ class EvalEvidenceStatus(StrEnum):
     SKIPPED = "SKIPPED"
 
 
+CHECKPOINT_EVIDENCE_CONTRACT_VERSION = "minicode-checkpoint-chain-v1"
+
+
+class EvalEvidenceSource(StrEnum):
+    RUN_CONTEXT = "RunContext"
+    TOOL_CALL_LEDGER = "ToolCallLedger"
+    RECOVERY_ASSESSMENT = "RecoveryAssessment"
+    CHECKPOINT = "Checkpoint"
+
+
 class _EvidenceModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class EvalEvidenceCaptureMetadata(_EvidenceModel):
+    captured_at: datetime
+    capture_sequence: int = Field(ge=1)
+    source_session_id: str | None = None
+    source_run_id: str | None = None
+    source_assessment_id: str | None = None
+    record_count: int = Field(ge=0)
+
+
+class EvalEvidenceProvenance(_EvidenceModel):
+    source_component: EvalEvidenceSource
+    contract_version: str = Field(min_length=1, max_length=128)
+    capture_metadata: EvalEvidenceCaptureMetadata
 
 
 class SkillTransitionEvidence(_EvidenceModel):
@@ -31,6 +61,8 @@ class SkillTransitionEvidence(_EvidenceModel):
 
 class SkillEvalEvidence(_EvidenceModel):
     evidence_kind: Literal["SKILL"] = "SKILL"
+    session_id: str
+    run_id: str
     active_skill: str | None = None
     active_skill_definition_hash: str | None = None
     selection_source: str | None = None
@@ -66,6 +98,7 @@ class ToolEvalEvidence(_EvidenceModel):
 class RecoveryEvalEvidence(_EvidenceModel):
     evidence_kind: Literal["RECOVERY"] = "RECOVERY"
     assessment_id: str
+    source_session_id: str
     source_run_id: str
     disposition: RecoveryDisposition
     activity_lease_status: str
@@ -74,6 +107,7 @@ class RecoveryEvalEvidence(_EvidenceModel):
     evidence_sources: tuple[str, ...] = ()
     unknown_effect_tool_call_ids: tuple[str, ...] = ()
     can_prepare_continuation_plan: bool
+    checkpoint_count: int = Field(ge=0)
 
 
 class RuntimeEvalEvidence(_EvidenceModel):
@@ -90,14 +124,31 @@ class RuntimeEvalEvidence(_EvidenceModel):
     artifact_count: int = Field(ge=0)
 
 
+class CheckpointEvalEvidence(_EvidenceModel):
+    evidence_kind: Literal["CHECKPOINT"] = "CHECKPOINT"
+    run_id: str
+    session_id: str | None = None
+    chain_valid: bool
+    checkpoint_count: int = Field(ge=0)
+    first_sequence: int | None = Field(default=None, ge=1)
+    latest_sequence: int | None = Field(default=None, ge=1)
+    latest_boundary: str | None = None
+    schema_versions: tuple[int, ...] = ()
+    issue_codes: tuple[str, ...] = ()
+
+
 EvalEvidence: TypeAlias = Annotated[
-    SkillEvalEvidence | ToolEvalEvidence | RecoveryEvalEvidence | RuntimeEvalEvidence,
+    SkillEvalEvidence
+    | ToolEvalEvidence
+    | RecoveryEvalEvidence
+    | RuntimeEvalEvidence
+    | CheckpointEvalEvidence,
     Field(discriminator="evidence_kind"),
 ]
 
 
 class EvalEvidenceSkipReason(_EvidenceModel):
-    evidence_kind: Literal["SKILL", "TOOL", "RECOVERY", "RUNTIME"]
+    evidence_kind: Literal["SKILL", "TOOL", "RECOVERY", "RUNTIME", "CHECKPOINT"]
     reason_code: str
     summary: str
 
@@ -108,27 +159,106 @@ class EvalEvidenceResult(_EvidenceModel):
     )
     status: EvalEvidenceStatus
     evidence: EvalEvidence | None = None
+    provenance: EvalEvidenceProvenance | None = None
     skip_reason: EvalEvidenceSkipReason | None = None
 
     @model_validator(mode="after")
     def _validate_status_contract(self) -> "EvalEvidenceResult":
         if self.status is EvalEvidenceStatus.AVAILABLE:
-            if self.evidence is None or self.skip_reason is not None:
-                raise ValueError("AVAILABLE evidence requires evidence and no skip reason.")
-        elif self.evidence is not None or self.skip_reason is None:
-            raise ValueError("SKIPPED evidence requires a reason and no evidence.")
+            if (
+                self.evidence is None
+                or self.provenance is None
+                or self.skip_reason is not None
+            ):
+                raise ValueError(
+                    "AVAILABLE evidence requires evidence, provenance, and no "
+                    "skip reason."
+                )
+            self._validate_available_provenance()
+        elif (
+            self.evidence is not None
+            or self.provenance is not None
+            or self.skip_reason is None
+        ):
+            raise ValueError(
+                "SKIPPED evidence requires a reason and no evidence/provenance."
+            )
         return self
+
+    def _validate_available_provenance(self) -> None:
+        evidence = self.evidence
+        provenance = self.provenance
+        if evidence is None or provenance is None:
+            return
+        metadata = provenance.capture_metadata
+        expected_assessment_id: str | None = None
+        if isinstance(evidence, SkillEvalEvidence):
+            expected_source = EvalEvidenceSource.RUN_CONTEXT
+            expected_contract = RUNTIME_CONTRACT_VERSION
+            expected_session_id = evidence.session_id
+            expected_run_id = evidence.run_id
+            expected_count = len(evidence.transitions)
+        elif isinstance(evidence, ToolEvalEvidence):
+            expected_source = EvalEvidenceSource.TOOL_CALL_LEDGER
+            expected_contract = RUNTIME_CONTRACT_VERSION
+            expected_session_id = evidence.session_id
+            expected_run_id = evidence.run_id
+            expected_count = len(evidence.tool_calls)
+        elif isinstance(evidence, RecoveryEvalEvidence):
+            expected_source = EvalEvidenceSource.RECOVERY_ASSESSMENT
+            expected_contract = RUNTIME_CONTRACT_VERSION
+            expected_session_id = evidence.source_session_id
+            expected_run_id = evidence.source_run_id
+            expected_assessment_id = evidence.assessment_id
+            expected_count = evidence.checkpoint_count
+        elif isinstance(evidence, RuntimeEvalEvidence):
+            expected_source = EvalEvidenceSource.RUN_CONTEXT
+            expected_contract = RUNTIME_CONTRACT_VERSION
+            expected_session_id = evidence.session_id
+            expected_run_id = evidence.run_id
+            expected_count = evidence.step_count
+        elif isinstance(evidence, CheckpointEvalEvidence):
+            expected_source = EvalEvidenceSource.CHECKPOINT
+            expected_contract = CHECKPOINT_EVIDENCE_CONTRACT_VERSION
+            expected_session_id = evidence.session_id
+            expected_run_id = evidence.run_id
+            expected_count = evidence.checkpoint_count
+        else:  # pragma: no cover - discriminated union is exhaustive
+            raise ValueError("Unsupported evidence provenance contract.")
+        if (
+            provenance.source_component is not expected_source
+            or provenance.contract_version != expected_contract
+            or metadata.source_session_id != expected_session_id
+            or metadata.source_run_id != expected_run_id
+            or metadata.source_assessment_id != expected_assessment_id
+            or metadata.record_count != expected_count
+        ):
+            raise ValueError(
+                "Evidence provenance does not match its authoritative source."
+            )
 
 
 class EvalEvidenceCollector:
     """Build Eval inputs from runtime authorities, never from Trace telemetry."""
 
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self._capture_sequence = 0
+
     def skill(self, context: RunContext) -> EvalEvidenceResult:
         active = context.active_skill
         return self._available(
             SkillEvalEvidence(
+                session_id=context.state.session_id,
+                run_id=context.state.run_id,
                 active_skill=active.name if active else None,
-                active_skill_definition_hash=(active.definition_hash if active else None),
+                active_skill_definition_hash=(
+                    active.definition_hash if active else None
+                ),
                 selection_source=active.selection_source if active else None,
                 activation_revision=(active.activation_revision if active else None),
                 attempted_skills=context.attempted_skills,
@@ -142,7 +272,12 @@ class EvalEvidenceCollector:
                     )
                     for item in context.skill_transitions
                 ),
-            )
+            ),
+            source_component=EvalEvidenceSource.RUN_CONTEXT,
+            contract_version=RUNTIME_CONTRACT_VERSION,
+            source_session_id=context.state.session_id,
+            source_run_id=context.state.run_id,
+            record_count=len(context.skill_transitions),
         )
 
     def tools(self, ledger: ToolCallLedger) -> EvalEvidenceResult:
@@ -169,13 +304,19 @@ class EvalEvidenceCollector:
                     )
                     for item in ledger.records
                 ),
-            )
+            ),
+            source_component=EvalEvidenceSource.TOOL_CALL_LEDGER,
+            contract_version=RUNTIME_CONTRACT_VERSION,
+            source_session_id=ledger.session_id,
+            source_run_id=ledger.run_id,
+            record_count=len(ledger.records),
         )
 
     def recovery(self, assessment: RecoveryAssessment) -> EvalEvidenceResult:
         return self._available(
             RecoveryEvalEvidence(
                 assessment_id=assessment.assessment_id,
+                source_session_id=assessment.source_session_id,
                 source_run_id=assessment.source_run_id,
                 disposition=assessment.disposition,
                 activity_lease_status=assessment.activity_lease_status.value,
@@ -188,7 +329,14 @@ class EvalEvidenceCollector:
                 can_prepare_continuation_plan=(
                     assessment.can_prepare_continuation_plan
                 ),
-            )
+                checkpoint_count=assessment.chain_verification.checkpoint_count,
+            ),
+            source_component=EvalEvidenceSource.RECOVERY_ASSESSMENT,
+            contract_version=RUNTIME_CONTRACT_VERSION,
+            source_session_id=assessment.source_session_id,
+            source_run_id=assessment.source_run_id,
+            source_assessment_id=assessment.assessment_id,
+            record_count=assessment.chain_verification.checkpoint_count,
         )
 
     def runtime(self, context: RunContext) -> EvalEvidenceResult:
@@ -209,13 +357,47 @@ class EvalEvidenceCollector:
                 tool_call_count=len(context.tool_calls.records),
                 checkpoint_count=context.checkpoint_sequence,
                 artifact_count=len(context.artifact_refs),
-            )
+            ),
+            source_component=EvalEvidenceSource.RUN_CONTEXT,
+            contract_version=RUNTIME_CONTRACT_VERSION,
+            source_session_id=context.state.session_id,
+            source_run_id=context.state.run_id,
+            record_count=len(context.steps),
+        )
+
+    def checkpoints(
+        self,
+        verification: CheckpointChainVerification,
+    ) -> EvalEvidenceResult:
+        issue_codes = tuple(
+            item.code
+            for item in (*verification.errors, *verification.warnings)
+        )
+        return self._available(
+            CheckpointEvalEvidence(
+                run_id=verification.run_id,
+                session_id=verification.session_id,
+                chain_valid=verification.valid,
+                checkpoint_count=verification.checkpoint_count,
+                first_sequence=verification.first_sequence,
+                latest_sequence=verification.latest_sequence,
+                latest_boundary=verification.latest_boundary,
+                schema_versions=verification.schema_versions,
+                issue_codes=issue_codes,
+            ),
+            source_component=EvalEvidenceSource.CHECKPOINT,
+            contract_version=CHECKPOINT_EVIDENCE_CONTRACT_VERSION,
+            source_session_id=verification.session_id,
+            source_run_id=verification.run_id,
+            record_count=verification.checkpoint_count,
         )
 
     def skipped(
         self,
         *,
-        evidence_kind: Literal["SKILL", "TOOL", "RECOVERY", "RUNTIME"],
+        evidence_kind: Literal[
+            "SKILL", "TOOL", "RECOVERY", "RUNTIME", "CHECKPOINT"
+        ],
         reason_code: str,
         summary: str,
     ) -> EvalEvidenceResult:
@@ -228,9 +410,31 @@ class EvalEvidenceCollector:
             ),
         )
 
-    @staticmethod
-    def _available(evidence: EvalEvidence) -> EvalEvidenceResult:
+    def _available(
+        self,
+        evidence: EvalEvidence,
+        *,
+        source_component: EvalEvidenceSource,
+        contract_version: str,
+        source_session_id: str | None,
+        source_run_id: str | None,
+        record_count: int,
+        source_assessment_id: str | None = None,
+    ) -> EvalEvidenceResult:
+        self._capture_sequence += 1
         return EvalEvidenceResult(
             status=EvalEvidenceStatus.AVAILABLE,
             evidence=evidence,
+            provenance=EvalEvidenceProvenance(
+                source_component=source_component,
+                contract_version=contract_version,
+                capture_metadata=EvalEvidenceCaptureMetadata(
+                    captured_at=self.clock(),
+                    capture_sequence=self._capture_sequence,
+                    source_session_id=source_session_id,
+                    source_run_id=source_run_id,
+                    source_assessment_id=source_assessment_id,
+                    record_count=record_count,
+                ),
+            ),
         )

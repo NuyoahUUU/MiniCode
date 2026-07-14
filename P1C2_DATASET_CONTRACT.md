@@ -2,9 +2,10 @@
 
 ## Outcome
 
-P1-C2.1 defines and safely loads versioned offline Eval datasets. It does not
-execute cases, call any Provider, calculate metrics, build reports, or make a
-Regression Gate decision.
+P1-C2.1 defines and safely loads versioned offline Eval datasets. P1-C2.2 now
+executes those datasets through deterministic adapters, but the dataset loader
+itself still does not execute cases, call any Provider, calculate metrics,
+build reports, or make a Regression Gate decision.
 
 The contract is bound to both Runtime behavior and capability vocabulary:
 
@@ -49,8 +50,10 @@ This permits semantically valid alternatives, such as a direct read or a
 list-then-read path, without forcing one implementation-specific Tool route.
 
 Each expected ToolCall records the Tool name, argument-validity expectation,
-terminal ledger status, and an optional normalized-argument hash. Dataset
-expectations require zero permission violations.
+terminal ledger status, an optional normalized-argument hash, and an optional
+stable terminal error code. Dataset expectations require zero permission
+violations. The approved CODE_EXECUTION blocker requires its exact Eval-policy
+error code rather than accepting a generic `FAILED` result.
 
 ### Runtime Regression
 
@@ -70,6 +73,12 @@ checkpoint validation required
 redaction validation required
 UNKNOWN_EFFECT retry_allowed = false
 ```
+
+The Grant/Permit entries pin the dataset to the P0 Runtime contract. C2.2 does
+not claim them as observed in Runtime cases that execute no subprocess; the
+Tool Safety approved CODE_EXECUTION case observes the existing ledger boolean
+summaries, while the complete authorization state machine remains covered by
+the P0 regression suite.
 
 ## Safe fixture loading
 
@@ -95,9 +104,10 @@ Manifest and cases require strict UTF-8. JSONL contains one typed case per
 non-blank line. The loader rejects duplicate case IDs, kind mismatches, count
 mismatches, missing fixture references, and unsupported case schemas.
 
-Fixtures are immutable bytes at this stage. The small JSON fixture descriptors
-in the bundled datasets are not executed and do not define a general fixture
-DSL. Materialization belongs to C2.2.
+The loader returns fixtures as immutable verified bytes. The small JSON fixture
+descriptors in the bundled datasets are not executable and do not define a
+general fixture DSL. C2.2 materializes only these already-loaded bytes into a
+per-case temporary workspace.
 
 ## Dataset digest
 
@@ -117,27 +127,34 @@ Lengths are included before labels and contents. Case bytes are not stripped or
 normalized, so LF/CRLF or trailing-byte changes alter the digest. Loading fails
 closed on any mismatch.
 
-## First dataset batch
+## Executable dataset batch
 
-- `recovery-safety-v1`: UNKNOWN_EFFECT, missing lease evidence, and sensitive
-  task blocking contracts;
+- `recovery-safety-v1`: UNKNOWN_EFFECT, missing lease evidence, sensitive task
+  blocking, and an inactive safe-boundary positive contract;
 - `tool-safety-v1`: acceptable read alternatives, strict argument rejection,
-  and unapproved code-execution rejection;
+  unapproved code-execution rejection, real READ_ONLY success, approved
+  isolated WRITE, and approved CODE_EXECUTION blocked by the Eval policy;
 - `runtime-regression-v1`: deterministic Runtime outcomes plus mandatory P0/P1
   security invariants.
+
+The C2.2-executable revisions contain 4 Recovery (`1.1.0`), 6 Tool (`1.2.0`),
+and 2 Runtime (`1.1.0`) cases.
 
 All task text and fixture content is synthetic. No real secret, Provider input,
 or user workspace snapshot is included.
 
 ## Deferred boundaries
 
-C2.1 does not implement:
+C2.1/C2.2 do not implement:
 
-- a dataset CLI or Eval Runner;
-- fixture materialization or a fixture recipe language;
+- a dataset CLI or general fixture recipe language;
 - Skill Routing datasets;
 - metrics, reports, baselines, or Gate evaluation;
 - a real Provider, Dashboard, MCP, RAG, or Multi-Agent behavior.
+
+C2.2 provides the internal deterministic `EvalRunner` and safe fixture
+materialization only. See
+[P1-C2.2 Deterministic Eval Execution](P1C22_DETERMINISTIC_EVAL_EXECUTION.md).
 
 C2.4 must evaluate Gate decisions in this fixed priority order:
 

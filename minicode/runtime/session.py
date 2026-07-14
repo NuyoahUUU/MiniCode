@@ -64,7 +64,12 @@ class RuntimeSession:
     run_lease_manager: RunLeaseManager
 
     @classmethod
-    def create(cls, workspace: Path) -> "RuntimeSession":
+    def create(
+        cls,
+        workspace: Path,
+        *,
+        llm_override: BaseLLM | None = None,
+    ) -> "RuntimeSession":
         resolved_workspace = workspace.expanduser().resolve()
         resolved_workspace.mkdir(parents=True, exist_ok=True)
 
@@ -106,7 +111,11 @@ class RuntimeSession:
                 execution_gateway=execution_gateway,
                 redactor=redactor,
             ),
-            llm=create_llm(llm_settings),
+            llm=(
+                llm_override
+                if llm_override is not None
+                else create_llm(llm_settings)
+            ),
             llm_settings=llm_settings,
             policy=SecurityPolicy(resolved_workspace),
             context_builder=ContextBuilder(resolved_workspace),
