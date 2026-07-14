@@ -17,13 +17,21 @@ from .llm.kimi import LLMAdapterError
 from .eval import (
     EvalDatasetError,
     EvalDatasetExecutionBatch,
+    EvalGateContractError,
+    EvalGateIOError,
     EvalReportError,
     EvalReportIOError,
     EvalRunner,
+    GateDecision,
     LoadedEvalSuite,
+    RegressionGateEngine,
     build_eval_report,
     load_eval_source,
+    read_eval_baseline,
+    read_eval_gate_policy,
+    read_eval_gate_result,
     read_eval_report,
+    write_eval_gate_result,
     write_eval_report,
 )
 from .memory.store import MemoryStore, SQLiteStore
@@ -160,6 +168,89 @@ def verify_eval_report_command(
         raise typer.Exit(code=4) from exc
     typer.echo(f"Report verified: {report.report_id}")
     typer.echo(f"Report semantic hash: {report.report_semantic_hash}")
+
+
+@eval_app.command("gate")
+def evaluate_regression_gate(
+    current_report: Path = typer.Argument(
+        ...,
+        help="Canonical current Eval report path.",
+    ),
+    policy_path: Path = typer.Option(
+        ...,
+        "--policy",
+        help="Verified Eval Gate policy path.",
+    ),
+    baseline_path: Path = typer.Option(
+        ...,
+        "--baseline",
+        help="Verified accepted Eval baseline path.",
+    ),
+    workspace: Path = typer.Option(
+        ...,
+        "--workspace",
+        "-w",
+        help="Workspace that contains the explicit Gate result output.",
+    ),
+    output: Path = typer.Option(
+        ...,
+        "--output",
+        help="Required relative Gate result path inside the workspace.",
+    ),
+) -> None:
+    """Evaluate verified artifacts and persist a deterministic Gate result."""
+    try:
+        policy = read_eval_gate_policy(policy_path)
+        baseline = read_eval_baseline(baseline_path)
+        report = read_eval_report(current_report)
+        result = RegressionGateEngine().evaluate(policy, baseline, report)
+    except (EvalGateContractError, EvalReportError) as exc:
+        typer.echo(f"Eval Gate input rejected: {exc.code}", err=True)
+        raise typer.Exit(code=4) from exc
+    except (EvalGateIOError, EvalReportIOError) as exc:
+        typer.echo(f"Eval Gate input read failed: {exc.code}", err=True)
+        raise typer.Exit(code=4) from exc
+
+    try:
+        result_path = write_eval_gate_result(workspace, output, result)
+    except EvalGateIOError as exc:
+        typer.echo(f"Eval Gate result write failed: {exc.code}", err=True)
+        exit_code = 2 if exc.code == "gate_output_path_invalid" else 4
+        raise typer.Exit(code=exit_code) from exc
+
+    typer.echo(f"Decision: {result.decision.value}")
+    typer.echo(f"Gate result ID: {result.gate_result_id}")
+    typer.echo(f"Gate result semantic hash: {result.gate_result_semantic_hash}")
+    typer.echo(f"Gate result: {result_path}")
+    exit_code = {
+        GateDecision.GO: 0,
+        GateDecision.GO_WITH_LIMITATIONS: 10,
+        GateDecision.NO_GO: 20,
+        GateDecision.BLOCKED: 30,
+    }[result.decision]
+    if exit_code:
+        raise typer.Exit(code=exit_code)
+
+
+@eval_app.command("verify-gate-result")
+def verify_eval_gate_result_command(
+    result_path: Path = typer.Argument(
+        ...,
+        help="Canonical Eval Gate result path.",
+    ),
+) -> None:
+    """Verify a persisted Gate result contract and semantic integrity."""
+    try:
+        result = read_eval_gate_result(result_path)
+    except EvalGateContractError as exc:
+        typer.echo(f"Eval Gate result rejected: {exc.code}", err=True)
+        raise typer.Exit(code=4) from exc
+    except EvalGateIOError as exc:
+        typer.echo(f"Eval Gate result read failed: {exc.code}", err=True)
+        raise typer.Exit(code=4) from exc
+    typer.echo(f"Gate result verified: {result.gate_result_id}")
+    typer.echo(f"Decision: {result.decision.value}")
+    typer.echo(f"Gate result semantic hash: {result.gate_result_semantic_hash}")
 
 
 @app.callback(invoke_without_command=True)

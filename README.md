@@ -61,6 +61,8 @@ tool review, quality gates, or trace recording.
   bound to explicit contracts
 - Hash-locked, typed offline Eval datasets plus deterministic case execution for
   Recovery Safety, Tool Safety, and Runtime Regression
+- Canonical offline Eval reports plus a deterministic Regression Gate with
+  verified policy/baseline inputs, fixed security invariants, and typed findings
 - Keyword-search Memory System
 - Permission and Security review before tool execution
 - Unified `ExecutionSandbox` boundary for `run_command` and `run_tests`, with
@@ -883,6 +885,34 @@ See [P1-C2.3 Metrics and Canonical Eval Report](P1C23_METRICS_AND_REPORT.md)
 for metric IDs, scope contracts, hash semantics, CLI exit codes, security
 boundaries, and the C2.4 handoff.
 
+## Deterministic Regression Gate
+
+P1-C2.4 consumes one verified policy, one externally accepted verified baseline,
+and one current canonical report. The pure engine returns `GO`,
+`GO_WITH_LIMITATIONS`, `NO_GO`, or `BLOCKED` using the fixed precedence
+`BLOCKED > NO_GO > GO_WITH_LIMITATIONS > GO`.
+
+```bash
+minicode eval gate reports/current.json \
+  --policy policies/core-safety-v1.json \
+  --baseline baselines/core-safety.json \
+  --workspace . \
+  --output reports/core-safety-gate.json
+
+minicode eval verify-gate-result reports/core-safety-gate.json
+```
+
+The result is written and verified before the CLI returns `0`, `10`, `20`, or
+`30` for the four decisions respectively. Policy cannot disable or downgrade
+the fixed Recovery, Tool permission, Runtime P0/P1, checkpoint, or memory-disabled
+invariants. Findings contain typed stable values and codes, never free-text
+messages.
+
+Baseline lifecycle remains external: MiniCode does not create, accept, promote,
+or update a baseline in C2.4. See [P1-C2.4 Deterministic Regression Gate](P1C24_REGRESSION_GATE.md)
+for the input contracts, hash identity, invariant rules, safe I/O, exit codes,
+and deferred boundary.
+
 ## Makefile
 
 ```bash
@@ -933,11 +963,10 @@ safety checks, provider fallback, and a small pytest repair demo.
 - Streaming has no token/cost ledger and ToolCalls are not executed in parallel;
   extra provider proposals are not queued or executed.
 - Patch generation is limited to a known safe search/replace pattern.
-- P1-C2.3 adds pure dataset-scoped metrics and canonical local reports over the
-  deterministic, hash-locked Recovery/Tool/Runtime datasets. It still has no
-  baseline comparison, Regression Gate implementation, Skill Routing
-  execution, Dashboard, Trace browser, online Eval, real-Provider Gate, or LLM
-  judge.
+- P1-C2.4 adds verified baseline comparison and a deterministic local Regression
+  Gate over the hash-locked Recovery/Tool/Runtime reports. Baseline lifecycle,
+  CI integration, Skill Routing execution, Dashboard, Trace browser, online
+  Eval, real-Provider Gate, and LLM Judge remain unimplemented.
 - Memory search uses simple keywords instead of embeddings.
 - The current execution backend is process hardening, not an OS/container
   sandbox. It does not enforce network denial or a read-only host filesystem;
