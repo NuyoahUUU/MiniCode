@@ -1,0 +1,17 @@
+{
+  "adapter_id": "RULE_BASED_AGENT_V1",
+  "capability_contract_version": "minicode-capability-contract-v1",
+  "case_count": 2,
+  "case_schema_version": 1,
+  "cases_path": "cases.jsonl",
+  "dataset_content_sha256": "fddd8026d60ea8f4167dfa15acc34eb283391bc94ccf0a93c9e42875284bee94",
+  "dataset_id": "runtime-regression",
+  "dataset_version": "1.0.0",
+  "eval_kind": "RUNTIME",
+  "fixture_root": "fixtures",
+  "required_capabilities": [
+    "HARDENED_PROCESS"
+  ],
+  "runtime_contract_version": "minicode-runtime-contract-v1",
+  "schema_version": 1
+}

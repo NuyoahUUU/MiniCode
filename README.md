@@ -58,6 +58,8 @@ tool review, quality gates, or trace recording.
   telemetry contract validation
 - Typed Eval evidence from `RunContext`, `ToolCallLedger`, and
   `RecoveryAssessment`, bound to `minicode-runtime-contract-v1`
+- Hash-locked, typed offline Eval dataset contracts for Recovery Safety, Tool
+  Safety, and Runtime Regression; case execution remains deferred
 - Keyword-search Memory System
 - Permission and Security review before tool execution
 - Unified `ExecutionSandbox` boundary for `run_command` and `run_tests`, with
@@ -320,7 +322,8 @@ minicode/context        Context Compression / artifact cache
 minicode/collaboration  Centralized collaboration planning prototype
 minicode/security       Permission & Security
 minicode/trace          JSONL Trace
-minicode/eval           Typed offline-Eval evidence contracts (no runner yet)
+minicode/eval           Typed Eval evidence and safe dataset contracts (no runner yet)
+evals/datasets          Hash-locked synthetic offline Eval datasets
 ```
 
 See [docs/project_structure.md](docs/project_structure.md) for the mapping from resume bullets to code modules.
@@ -834,6 +837,10 @@ See [P1-C1 Observability Foundation](P1C1_OBSERVABILITY_FOUNDATION.md) for the
 typed event families, authority matrix, sensitive-field policy, Eval evidence
 API, validation rules, and the explicit C2 boundary.
 
+See [P1-C2.1 Dataset Contract](P1C2_DATASET_CONTRACT.md) for the Runtime and
+capability version bindings, typed Recovery/Tool/Runtime cases, safe fixture
+loader, dataset hash semantics, and the explicit C2.2-C2.4 boundary.
+
 ## Makefile
 
 ```bash
@@ -884,9 +891,10 @@ safety checks, provider fallback, and a small pytest repair demo.
 - Streaming has no token/cost ledger and ToolCalls are not executed in parallel;
   extra provider proposals are not queued or executed.
 - Patch generation is limited to a known safe search/replace pattern.
-- P1-C1 exposes typed evidence and telemetry validation only. The deterministic
-  datasets, metrics, report, and regression Gate belong to P1-C2; there is no
-  Dashboard, Trace browser, online Eval, real-Provider Gate, or LLM judge.
+- P1-C2.1 adds typed, hash-locked Recovery/Tool/Runtime datasets and a safe
+  fixture loader. It still has no Eval Runner, metrics, report, baseline,
+  Regression Gate implementation, Skill Routing dataset, Dashboard, Trace
+  browser, online Eval, real-Provider Gate, or LLM judge.
 - Memory search uses simple keywords instead of embeddings.
 - The current execution backend is process hardening, not an OS/container
   sandbox. It does not enforce network denial or a read-only host filesystem;

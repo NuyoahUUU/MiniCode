@@ -8,6 +8,8 @@ from pydantic import ValidationError
 from minicode.agent.models import AgentStep
 from minicode.agent.state import RunState, RunStatus
 from minicode.eval.contracts import (
+    CAPABILITY_CONTRACT_VERSION,
+    EvalAdapterId,
     EvalCaseResult,
     EvalDatasetKind,
     EvalDatasetManifest,
@@ -141,7 +143,15 @@ def test_dataset_manifest_and_result_bind_to_runtime_contract_version():
         dataset_id="skill-routing-core",
         dataset_version="1.0.0",
         runtime_contract_version=RUNTIME_CONTRACT_VERSION,
+        capability_contract_version=CAPABILITY_CONTRACT_VERSION,
         eval_kind=EvalDatasetKind.SKILL,
+        adapter_id=EvalAdapterId.LEXICAL_ROUTER_V1,
+        case_schema_version=1,
+        cases_path="cases.jsonl",
+        fixture_root="fixtures",
+        case_count=1,
+        required_capabilities=(),
+        dataset_content_sha256="a" * 64,
     )
     result = EvalCaseResult(
         dataset_id=manifest.dataset_id,
