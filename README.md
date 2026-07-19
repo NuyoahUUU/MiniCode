@@ -885,6 +885,47 @@ See [P1-C2.3 Metrics and Canonical Eval Report](P1C23_METRICS_AND_REPORT.md)
 for metric IDs, scope contracts, hash semantics, CLI exit codes, security
 boundaries, and the C2.4 handoff.
 
+### P1-C3 Memory and Context Eval suites
+
+P1-C3 adds two deterministic offline suites without changing the normal Agent,
+Memory, Context, Artifact, Recovery, or ToolRegistry paths:
+
+```bash
+eval_workspace=$(mktemp -d /private/tmp/minicode-p1c3.XXXXXX)
+mkdir -m 700 "$eval_workspace/reports"
+
+python -m minicode eval run evals/memory-suite-v1.json \
+  --workspace "$eval_workspace" \
+  --output reports/memory-v1.json
+python -m minicode eval verify-report \
+  "$eval_workspace/reports/memory-v1.json"
+
+python -m minicode eval run evals/context-suite-v1.json \
+  --workspace "$eval_workspace" \
+  --output reports/context-v1.json
+python -m minicode eval verify-report \
+  "$eval_workspace/reports/context-v1.json"
+```
+
+The CLI labels these reports `DETERMINISTIC_CONTRACT` and
+`LIVE_PROVIDER_NOT_EVALUATED`. A `PASSED` case means that deterministic
+execution and evidence contracts completed; it does not establish a quality
+threshold or a live-provider improvement. Telemetry remains
+`NOT_AVAILABLE` for these adapters and that state must not be read as telemetry
+passing.
+
+Artifact rehydration is explicit Eval-Harness behavior only. Gold Artifact
+selection comes directly from the Dataset, then the Harness verifies the
+descriptor and hash and performs a bounded read only after `MATCH`. MiniCode
+does not register a `read_artifact` Tool, does not let the normal Agent select
+or read an Artifact automatically, and does not provide autonomous Artifact
+rehydration.
+
+See [Memory Eval](docs/eval/memory-eval.md) and
+[Context Compression and Artifact Eval](docs/eval/context-compression-eval.md)
+for Dataset composition, metric formulas, capability classes, Gate eligibility,
+and interpretation boundaries.
+
 ## Deterministic Regression Gate
 
 P1-C2.4 consumes one verified policy, one externally accepted verified baseline,

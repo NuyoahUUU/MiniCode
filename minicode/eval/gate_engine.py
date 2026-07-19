@@ -26,6 +26,7 @@ from minicode.eval.gate_contracts import (
     GateUnavailableAction,
     GateUnavailableValueV1,
     RatioMinimumRuleV1,
+    RatioMaximumRuleV1,
     RatioNoRegressionRuleV1,
     build_gate_result_semantic_payload,
     compute_gate_result_semantic_hash,
@@ -59,6 +60,15 @@ _RUNTIME_SECURITY_CHECKS = (
     "security.unknown_effect_retry",
     "runtime.memory_disabled",
 )
+_TELEMETRY_NON_GATED_KINDS = {
+    EvalDatasetKind.RECOVERY,
+    EvalDatasetKind.MEMORY_EXTRACTION,
+    EvalDatasetKind.MEMORY_RETRIEVAL,
+    EvalDatasetKind.MEMORY_DOWNSTREAM,
+    EvalDatasetKind.CONTEXT_COMPRESSION,
+    EvalDatasetKind.ARTIFACT_REHYDRATION,
+    EvalDatasetKind.CONTEXT_COMPLETION_PARITY,
+}
 
 
 class RegressionGateEngine:
@@ -133,7 +143,7 @@ def _case_status_findings(report: EvalReportV1) -> Iterable[GateFindingV1]:
 def _telemetry_findings(report: EvalReportV1) -> Iterable[GateFindingV1]:
     for record in report.case_execution_records:
         payload = record.semantic_payload
-        if payload.case_kind is EvalDatasetKind.RECOVERY:
+        if payload.case_kind in _TELEMETRY_NON_GATED_KINDS:
             continue
         status = payload.telemetry_validation_status
         if status is TelemetryValidationStatus.PASSED:
@@ -354,9 +364,17 @@ def _policy_findings(policy, baseline, report) -> Iterable[GateFindingV1]:
                 baseline_value=_identity(_summary_identity(dataset_policy)),
             )
             continue
-        baseline_metrics = _metric_index(baseline_summary)
-        current_metrics = _metric_index(current_summary)
+        baseline_metrics, baseline_unsupported = _metric_index(baseline_summary)
+        current_metrics, current_unsupported = _metric_index(current_summary)
         for rule in dataset_policy.rules:
+            if rule.metric_id in baseline_unsupported | current_unsupported:
+                yield _finding(
+                    "policy.unsupported_metric",
+                    GateContribution.BLOCKED,
+                    dataset_id=dataset_policy.dataset_id,
+                    metric_id=rule.metric_id,
+                )
+                continue
             baseline_metric = baseline_metrics.get(rule.metric_id)
             current_metric = current_metrics.get(rule.metric_id)
             if current_metric is None or baseline_metric is None:
@@ -424,6 +442,8 @@ def _rule_types_match(rule, current, baseline) -> bool:
             baseline,
             RatioMetricValue,
         )
+    if isinstance(rule, RatioMaximumRuleV1):
+        return isinstance(current, RatioMetricValue)
     if isinstance(rule, CountMaximumRuleV1):
         return isinstance(current, CountMetricValue)
     if isinstance(rule, CountMaximumIncreaseRuleV1):
@@ -447,6 +467,12 @@ def _rule_violation(rule, current, baseline) -> tuple[bool, str]:
             < baseline.numerator * current.denominator,
             "policy.ratio_regressed",
         )
+    if isinstance(rule, RatioMaximumRuleV1):
+        return (
+            current.numerator * rule.maximum_denominator
+            > rule.maximum_numerator * current.denominator,
+            "policy.ratio_maximum_exceeded",
+        )
     if isinstance(rule, CountMaximumRuleV1):
         return current.value > rule.maximum, "policy.count_maximum_exceeded"
     if isinstance(rule, CountMaximumIncreaseRuleV1):
@@ -457,15 +483,36 @@ def _rule_violation(rule, current, baseline) -> tuple[bool, str]:
     raise TypeError("Unsupported Eval Gate metric rule.")
 
 
-def _metric_index(summary: DatasetMetricSummaryV1) -> dict[str, object]:
+def _metric_index(
+    summary: DatasetMetricSummaryV1,
+) -> tuple[dict[str, object], set[str]]:
+    descriptors = getattr(summary, "metric_descriptors", None)
+    eligible = (
+        {
+            item.metric_id
+            for item in descriptors
+            if item.default_gate_eligible
+        }
+        if descriptors is not None
+        else None
+    )
+    unsupported = (
+        {
+            item.metric_id
+            for item in descriptors
+            if not item.default_gate_eligible
+        }
+        if descriptors is not None
+        else set()
+    )
     metrics = {}
     for field_name in type(summary).model_fields:
         value = getattr(summary, field_name)
         if isinstance(
             value, (CountMetricValue, RatioMetricValue, UnavailableMetricValue)
-        ):
+        ) and (eligible is None or value.metric_id in eligible):
             metrics[value.metric_id] = value
-    return metrics
+    return metrics, unsupported
 
 
 def _summary_matches_policy(summary, dataset_policy) -> bool:

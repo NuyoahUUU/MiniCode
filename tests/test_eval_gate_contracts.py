@@ -162,6 +162,34 @@ def test_gate_contracts_reject_extra_fields_and_free_text_findings():
         eval_api.GateIdentityValueV1(value="this is free text disguised as an identity")
 
 
+def test_ratio_maximum_rule_is_a_strict_discriminated_union_variant():
+    rule = eval_api.RatioMaximumRuleV1(
+        rule_id="ratio-upper-bound",
+        metric_id="memory_retrieval.irrelevant_injection_rate.v1",
+        severity=eval_api.GateRuleSeverity.NO_GO,
+        maximum_numerator=1,
+        maximum_denominator=10,
+    )
+
+    assert rule.rule_kind == "RATIO_MAXIMUM"
+    with pytest.raises(ValidationError):
+        eval_api.RatioMaximumRuleV1(
+            rule_id="ratio-upper-bound",
+            metric_id="memory_retrieval.irrelevant_injection_rate.v1",
+            severity=eval_api.GateRuleSeverity.NO_GO,
+            maximum_numerator=0.5,
+            maximum_denominator=1,
+        )
+    with pytest.raises(ValidationError):
+        eval_api.RatioMaximumRuleV1(
+            rule_id="ratio-upper-bound",
+            metric_id="memory_retrieval.irrelevant_injection_rate.v1",
+            severity=eval_api.GateRuleSeverity.NO_GO,
+            maximum_numerator=2,
+            maximum_denominator=1,
+        )
+
+
 @pytest.mark.parametrize("artifact", ["baseline", "policy", "result"])
 def test_gate_semantic_hash_tampering_is_rejected(artifact):
     report = _report()
@@ -211,6 +239,37 @@ def test_baseline_verifier_rejects_an_unsafe_accepted_state():
     with pytest.raises(eval_api.EvalGateContractError) as captured:
         eval_api.verify_eval_baseline(unsafe)
     assert captured.value.code == "baseline_not_acceptable"
+
+
+def test_baseline_verifier_rejects_telemetry_case_count_mismatch():
+    baseline = _baseline(_report())
+    incomplete_telemetry = baseline.telemetry_status.model_copy(
+        update={
+            "total_case_count": 4,
+            "passed_count": 0,
+            "not_applicable_count": 4,
+        }
+    )
+    draft = baseline.model_copy(
+        update={
+            "telemetry_status": incomplete_telemetry,
+            "baseline_semantic_hash": "0" * 64,
+        }
+    )
+    semantic_hash = eval_api.compute_baseline_semantic_hash(
+        eval_api.build_baseline_semantic_payload(draft)
+    )
+    incomplete = draft.model_copy(
+        update={
+            "baseline_id": "evalbase_" + semantic_hash[:16],
+            "baseline_semantic_hash": semantic_hash,
+        }
+    )
+
+    with pytest.raises(eval_api.EvalGateContractError) as captured:
+        eval_api.verify_eval_baseline(incomplete)
+
+    assert captured.value.code == "baseline_telemetry_case_count_mismatch"
 
 
 @pytest.mark.parametrize("artifact", ["baseline", "policy", "result"])

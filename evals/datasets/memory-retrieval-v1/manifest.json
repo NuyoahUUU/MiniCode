@@ -1,0 +1,15 @@
+{
+  "adapter_id": "MEMORY_RETRIEVAL_V1",
+  "capability_contract_version": "minicode-capability-contract-v1",
+  "case_count": 6,
+  "case_schema_version": 1,
+  "cases_path": "cases.jsonl",
+  "dataset_content_sha256": "e682b717637119a60cf239195482f1e0d430a4788d98775416d658faee7d9ed0",
+  "dataset_id": "memory-retrieval",
+  "dataset_version": "1.0.0",
+  "eval_kind": "MEMORY_RETRIEVAL",
+  "fixture_root": "fixtures",
+  "required_capabilities": [],
+  "runtime_contract_version": "minicode-runtime-contract-v1",
+  "schema_version": 1
+}

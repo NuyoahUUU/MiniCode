@@ -34,6 +34,7 @@ from minicode.eval.dataset_loader import (
 from minicode.eval.execution import (
     EvalCaseExecutionResult,
     EvalExecutionSemanticPayloadV1,
+    SemanticEvidenceRecordV1,
     build_execution_semantic_payload,
     verify_execution_semantic_hash,
 )
@@ -567,6 +568,50 @@ def _verify_scope_and_records(report: EvalReportV1) -> None:
                 "report_metric_case_status_mismatch",
                 "Metric case status does not match its dataset case records.",
             )
+        _verify_metric_descriptor_origins(summary, matching_records)
+
+
+def _verify_metric_descriptor_origins(summary, records) -> None:
+    descriptors = getattr(summary, "metric_descriptors", None)
+    if descriptors is None:
+        return
+    expected = {
+        getattr(item.observation_origin, "value", item.observation_origin)
+        for item in descriptors
+        if getattr(item.observation_origin, "value", item.observation_origin)
+        != "NOT_OBSERVED"
+    }
+    evidence_records = tuple(
+        evidence
+        for record in records
+        for evidence in (record.semantic_payload.evidence or ())
+    )
+    try:
+        validated_evidence = tuple(
+            SemanticEvidenceRecordV1.model_validate(
+                evidence.model_dump(mode="python", warnings=False)
+            )
+            for evidence in evidence_records
+        )
+    except (ValidationError, ValueError, TypeError) as exc:
+        raise EvalReportError(
+            "report_metric_origin_mismatch",
+            "Semantic evidence does not satisfy its declared origin contract.",
+        ) from exc
+    observed = {
+        getattr(
+            evidence.evidence.observation_origin,
+            "value",
+            evidence.evidence.observation_origin,
+        )
+        for evidence in validated_evidence
+        if hasattr(evidence.evidence, "observation_origin")
+    }
+    if observed != expected:
+        raise EvalReportError(
+            "report_metric_origin_mismatch",
+            "Metric descriptor origins do not match authoritative evidence origins.",
+        )
 
 
 def _case_status(records) -> CaseStatusSummaryV1:

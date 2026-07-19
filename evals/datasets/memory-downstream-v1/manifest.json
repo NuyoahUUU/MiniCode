@@ -1,0 +1,15 @@
+{
+  "adapter_id": "MEMORY_DOWNSTREAM_V1",
+  "capability_contract_version": "minicode-capability-contract-v1",
+  "case_count": 4,
+  "case_schema_version": 1,
+  "cases_path": "cases.jsonl",
+  "dataset_content_sha256": "4488fc5e65ef6f22ecb0f610f9b457cf966c59528e82e8c20f95992293df3a7d",
+  "dataset_id": "memory-downstream",
+  "dataset_version": "1.0.0",
+  "eval_kind": "MEMORY_DOWNSTREAM",
+  "fixture_root": "fixtures",
+  "required_capabilities": [],
+  "runtime_contract_version": "minicode-runtime-contract-v1",
+  "schema_version": 1
+}

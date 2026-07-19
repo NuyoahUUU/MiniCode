@@ -1,0 +1,29 @@
+{
+  "capability_contract_version": "minicode-capability-contract-v1",
+  "datasets": [
+    {
+      "dataset_digest": "5aeea29dfd3aa0945e716ec9ddbf101cfc6873c95074e593e111b5416875d304",
+      "dataset_id": "memory-extraction",
+      "dataset_version": "1.0.0",
+      "manifest_path": "datasets/memory-extraction-v1/manifest.json"
+    },
+    {
+      "dataset_digest": "e682b717637119a60cf239195482f1e0d430a4788d98775416d658faee7d9ed0",
+      "dataset_id": "memory-retrieval",
+      "dataset_version": "1.0.0",
+      "manifest_path": "datasets/memory-retrieval-v1/manifest.json"
+    },
+    {
+      "dataset_digest": "4488fc5e65ef6f22ecb0f610f9b457cf966c59528e82e8c20f95992293df3a7d",
+      "dataset_id": "memory-downstream",
+      "dataset_version": "1.0.0",
+      "manifest_path": "datasets/memory-downstream-v1/manifest.json"
+    }
+  ],
+  "manifest_kind": "SUITE",
+  "runtime_contract_version": "minicode-runtime-contract-v1",
+  "schema_version": 1,
+  "suite_digest": "46ff21a0bd9146d2db9f7d12baf8b91b074a11b94e2038dc4bd86f85ec6f6526",
+  "suite_id": "memory",
+  "suite_version": "1.0.0"
+}

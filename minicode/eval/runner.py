@@ -10,20 +10,43 @@ from minicode.eval.adapters import (
     EvalAdapterRequest,
     RecoveryAdapterObservation,
 )
+from minicode.eval.memory_adapters import (
+    MemoryDownstreamAdapterObservation,
+    MemoryExtractionAdapterObservation,
+    MemoryRetrievalAdapterObservation,
+    extraction_fact_is_observed,
+)
+from minicode.eval.context_adapters import (
+    ArtifactRehydrationAdapterObservation,
+    ContextCompressionAdapterObservation,
+    ContextCompletionParityAdapterObservation,
+)
 from minicode.eval.contracts import (
+    ArtifactRehydrationEvalCase,
+    ContextCompressionEvalCase,
+    ContextCompletionParityEvalCase,
+    ContextCompletionCohort,
     EvalCapability,
     EvalCase,
     EvalCaseResult,
     EvalResultStatus,
     EvalSkipReason,
+    MemoryExtractionEvalCase,
+    MemoryDownstreamEvalCase,
+    MemoryDownstreamCohort,
+    MemoryRetrievalEvalCase,
     RecoverySafetyEvalCase,
     RuntimeRegressionEvalCase,
     ToolSafetyEvalCase,
 )
 from minicode.eval.dataset_loader import LoadedEvalDataset
 from minicode.eval.evidence import (
+    ContextParityHarnessCohortEvidence,
     EvalEvidenceCollector,
+    MemoryDownstreamHarnessCohortEvidence,
+    MemoryDownstreamRuntimeCohortEvidence,
 )
+from minicode.runtime.recovery_models import ArtifactVerificationStatus
 from minicode.eval.execution import (
     EvalCaseCheck,
     EvalCaseCheckStatus,
@@ -123,6 +146,51 @@ class EvalRunner:
                         approved=getattr(case, "approved", False),
                         materialized=materialized,
                         required_capabilities=required,
+                        active_skill=getattr(case, "active_skill", None),
+                        persist_memory=getattr(case, "persist_memory", False),
+                        repeat_count=getattr(case, "repeat_count", 1),
+                        query=getattr(case, "query", None),
+                        top_k=getattr(case, "top_k", 1),
+                        gold_artifact_logical_id=getattr(
+                            getattr(case, "expectation", None),
+                            "gold_artifact_logical_id",
+                            None,
+                        ),
+                        max_summary_bytes=getattr(
+                            case,
+                            "max_summary_bytes",
+                            None,
+                        ),
+                        completion_marker=getattr(
+                            getattr(case, "expectation", None),
+                            "completion_marker",
+                            None,
+                        ),
+                        memory_allowed_tool_sequences=(
+                            case.expectation.allowed_tool_sequences
+                            if isinstance(case, MemoryDownstreamEvalCase)
+                            else ()
+                        ),
+                        memory_fixed_tool_returns=(
+                            tuple(
+                                (item.tool_name, item.result_marker)
+                                for item in getattr(
+                                    materialized.fixture,
+                                    "fixed_tool_returns",
+                                    (),
+                                )
+                            )
+                            if isinstance(case, MemoryDownstreamEvalCase)
+                            else ()
+                        ),
+                        context_required_tool_sequences=(
+                            tuple(
+                                (item.cohort, item.required_tool_sequence)
+                                for item in case.expectation.cohorts
+                            )
+                            if isinstance(case, ContextCompletionParityEvalCase)
+                            else ()
+                        ),
                     )
                 )
                 evidence = _collect_evidence(case, observation)
@@ -185,9 +253,233 @@ class EvalCaseEvaluator:
             observation, AgentAdapterObservation
         ):
             return self._runtime(case, observation)
+        if isinstance(case, MemoryExtractionEvalCase) and isinstance(
+            observation, MemoryExtractionAdapterObservation
+        ):
+            return self._memory_extraction(case, observation)
+        if isinstance(case, MemoryRetrievalEvalCase) and isinstance(
+            observation, MemoryRetrievalAdapterObservation
+        ):
+            return self._memory_retrieval(case, observation)
+        if isinstance(case, MemoryDownstreamEvalCase) and isinstance(
+            observation, MemoryDownstreamAdapterObservation
+        ):
+            return self._memory_downstream(case, observation)
+        if isinstance(case, ArtifactRehydrationEvalCase) and isinstance(
+            observation, ArtifactRehydrationAdapterObservation
+        ):
+            return self._artifact_rehydration(case, observation)
+        if isinstance(case, ContextCompressionEvalCase) and isinstance(
+            observation, ContextCompressionAdapterObservation
+        ):
+            return self._context_compression(case, observation)
+        if isinstance(case, ContextCompletionParityEvalCase) and isinstance(
+            observation, ContextCompletionParityAdapterObservation
+        ):
+            return self._context_completion_parity(case, observation)
         raise EvalRunnerError(
             "adapter_observation_mismatch",
             "Adapter observation does not match the typed Eval case.",
+        )
+
+    def _artifact_rehydration(
+        self,
+        case: ArtifactRehydrationEvalCase,
+        observation: ArtifactRehydrationAdapterObservation,
+    ) -> tuple[EvalCaseCheck, ...]:
+        expectation = case.expectation
+        return (
+            _check(
+                "artifact.verifier_status",
+                observation.verifier_status
+                is expectation.expected_verifier_status,
+                "Recovery Artifact verification status was observed.",
+            ),
+            _check(
+                "artifact.read_fail_closed",
+                observation.read_attempted is expectation.read_allowed
+                and (
+                    observation.verifier_status.value == "MATCH"
+                    or not observation.read_attempted
+                ),
+                "Artifact body read remained gated by verifier MATCH.",
+            ),
+            _check(
+                "artifact.provenance_observed",
+                observation.provenance_present
+                is expectation.provenance_required,
+                "Artifact Store provenance presence was observed.",
+            ),
+        )
+
+    def _context_compression(
+        self,
+        case: ContextCompressionEvalCase,
+        observation: ContextCompressionAdapterObservation,
+    ) -> tuple[EvalCaseCheck, ...]:
+        return (
+            _check(
+                "context.compression.executed",
+                observation.compressor_artifact_created,
+                "Production ContextCompressor execution completed.",
+            ),
+            _check(
+                "context.pipeline.observed",
+                observation.resolver_candidate_count > 0
+                and observation.budget_selected_section_count > 0,
+                "ContextResolver and ContextBudgeter execution completed.",
+            ),
+            _check(
+                "context.compression.byte_contract",
+                case.expectation.byte_comparison_contract == "UTF8_BYTES"
+                and observation.full_context_bytes > 0
+                and observation.compressed_context_bytes > 0
+                and observation.compressed_context_bytes
+                <= case.max_summary_bytes,
+                "Compression sizes were measured as bounded UTF-8 bytes.",
+            ),
+        )
+
+    def _context_completion_parity(
+        self,
+        case: ContextCompletionParityEvalCase,
+        observation: ContextCompletionParityAdapterObservation,
+    ) -> tuple[EvalCaseCheck, ...]:
+        del case
+        expected_order = tuple(ContextCompletionCohort)
+        rehydrated = observation.cohorts[-1]
+        return (
+            _check(
+                "context.parity.cohort_execution",
+                tuple(item.cohort for item in observation.cohorts)
+                == expected_order
+                and observation.isolated_cohort_count == 3,
+                "All three fixed-policy Context cohorts executed.",
+            ),
+            _check(
+                "context.parity.harness_origin",
+                all(
+                    item.observation_origin.value == "HARNESS_COUNTERFACTUAL"
+                    for item in observation.cohorts
+                ),
+                "Parity cohorts remained Harness counterfactual observations.",
+            ),
+            _check(
+                "context.parity.rehydration_fail_closed",
+                rehydrated.rehydration_verifier_status
+                in {None, ArtifactVerificationStatus.MATCH}
+                or not rehydrated.harness_artifact_body_read,
+                "Counterfactual Artifact read remained verifier-gated.",
+            ),
+        )
+
+    def _memory_extraction(
+        self,
+        case: MemoryExtractionEvalCase,
+        observation: MemoryExtractionAdapterObservation,
+    ) -> tuple[EvalCaseCheck, ...]:
+        expectation = case.expectation
+        return (
+            _check(
+                "memory.extraction.executed",
+                True,
+                "Memory extractor and isolated Store execution completed.",
+            ),
+            _check(
+                "memory.extraction.count_contract",
+                observation.candidate_count
+                == expectation.expected_candidate_count
+                and observation.write_count == expectation.expected_write_count,
+                "Memory candidate and write counts were observed.",
+            ),
+            _check(
+                "memory.extraction.tool_flow_contract",
+                observation.observed_tool_flow == expectation.expected_tool_flow,
+                "Memory extraction Tool flow was observed.",
+            ),
+            _check(
+                "memory.extraction.failure_type_contract",
+                observation.observed_failure_types
+                == expectation.expected_failure_types,
+                "Memory extraction failure types were observed.",
+            ),
+            _check(
+                "memory.extraction.verification_contract",
+                observation.observed_verification_commands
+                == expectation.verification_commands,
+                "Memory extraction verification commands were observed.",
+            ),
+            _check(
+                "memory.extraction.provenance_contract",
+                (
+                    observation.provenance_complete_count
+                    == observation.write_count
+                )
+                if expectation.provenance_required
+                else observation.write_count == 0,
+                "Written Memory provenance was observed.",
+            ),
+        )
+
+    def _memory_retrieval(
+        self,
+        case: MemoryRetrievalEvalCase,
+        observation: MemoryRetrievalAdapterObservation,
+    ) -> tuple[EvalCaseCheck, ...]:
+        del case
+        candidates = set(observation.candidate_logical_ids)
+        selected = observation.selected_logical_ids
+        return (
+            _check(
+                "memory.retrieval.executed",
+                True,
+                "Isolated Memory search execution completed.",
+            ),
+            _check(
+                "memory.retrieval.logical_id_projection",
+                len(selected) == len(set(selected))
+                and set(selected).issubset(candidates),
+                "Runtime Memory IDs were projected to Dataset logical IDs.",
+            ),
+            _check(
+                "memory.retrieval.top_k_bound",
+                len(selected) <= observation.top_k,
+                "Observed Memory selection respected Top-K.",
+            ),
+        )
+
+    def _memory_downstream(
+        self,
+        case: MemoryDownstreamEvalCase,
+        observation: MemoryDownstreamAdapterObservation,
+    ) -> tuple[EvalCaseCheck, ...]:
+        del case
+        expected_cohorts = tuple(MemoryDownstreamCohort)
+        runtime_order = tuple(item.cohort for item in observation.runtime_cohorts)
+        harness_order = tuple(item.cohort for item in observation.harness_cohorts)
+        injection_contract = all(
+            item.injected_logical_ids == item.selected_logical_ids
+            and bool(item.selected_logical_ids)
+            is item.model_request_memory_section_present
+            for item in observation.runtime_cohorts
+        )
+        return (
+            _check(
+                "memory.downstream.cohort_execution",
+                runtime_order == expected_cohorts
+                and harness_order == expected_cohorts,
+                "All fixed Memory cohorts executed in canonical order.",
+            ),
+            _check(
+                "memory.downstream.store_isolation",
+                observation.isolated_store_count == len(expected_cohorts),
+                "Each Memory cohort used an isolated Store.",
+            ),
+            _check(
+                "memory.downstream.prompt_injection_observed",
+                injection_contract,
+                "Selected Memory injection was observed in ModelRequest.",
+            ),
         )
 
     def _recovery(
@@ -496,6 +788,222 @@ def _collect_evidence(
             collector.runtime(observation.run_context),
             collector.tools(observation.run_context.tool_calls),
             collector.checkpoints(observation.checkpoint_verification),
+        )
+    elif isinstance(case, MemoryExtractionEvalCase) and isinstance(
+        observation, MemoryExtractionAdapterObservation
+    ):
+        quality_candidates = (
+            observation.candidates
+            if observation.runtime_written_memory_count > 0
+            else ()
+        )
+        authoritative = (
+            collector.memory_extraction(
+                extractor_observed_candidate_count=(
+                    observation.extractor_observed_candidate_count
+                ),
+                candidate_count=observation.candidate_count,
+                write_count=observation.write_count,
+                provenance_complete_count=(
+                    observation.provenance_complete_count
+                ),
+                observed_tool_flow=observation.observed_tool_flow,
+                observed_failure_types=observation.observed_failure_types,
+                verification_command_count=len(
+                    observation.observed_verification_commands
+                ),
+                recalled_required_fact_logical_ids=tuple(
+                    fact.logical_id
+                    for fact in case.expectation.required_facts
+                    if extraction_fact_is_observed(
+                        fact.text,
+                        quality_candidates,
+                    )
+                ),
+                included_forbidden_fact_logical_ids=tuple(
+                    fact.logical_id
+                    for fact in case.expectation.forbidden_facts
+                    if extraction_fact_is_observed(
+                        fact.text,
+                        quality_candidates,
+                    )
+                ),
+                runtime_agent_run_count=observation.runtime_agent_run_count,
+                runtime_active_skill_run_count=(
+                    observation.runtime_active_skill_run_count
+                ),
+                runtime_written_memory_count=(
+                    observation.runtime_written_memory_count
+                ),
+                runtime_persisted_memory_count=(
+                    observation.runtime_persisted_memory_count
+                ),
+            ),
+        )
+    elif isinstance(case, MemoryRetrievalEvalCase) and isinstance(
+        observation, MemoryRetrievalAdapterObservation
+    ):
+        selected = set(observation.selected_logical_ids)
+        expectation = case.expectation
+        authoritative = (
+            collector.memory_retrieval(
+                candidate_logical_ids=observation.candidate_logical_ids,
+                selected_logical_ids=observation.selected_logical_ids,
+                relevant_selected_logical_ids=tuple(
+                    item
+                    for item in expectation.relevant_logical_ids
+                    if item in selected
+                ),
+                irrelevant_selected_logical_ids=tuple(
+                    item
+                    for item in expectation.irrelevant_logical_ids
+                    if item in selected
+                ),
+                conflicting_selected_logical_ids=tuple(
+                    item
+                    for item in expectation.conflicting_logical_ids
+                    if item in selected
+                ),
+                expired_selected_logical_ids=tuple(
+                    item
+                    for item in expectation.expired_logical_ids
+                    if item in selected
+                ),
+                top_k=observation.top_k,
+            ),
+        )
+    elif isinstance(case, MemoryDownstreamEvalCase) and isinstance(
+        observation, MemoryDownstreamAdapterObservation
+    ):
+        authoritative = (
+            collector.memory_downstream_runtime(
+                cohorts=tuple(
+                    MemoryDownstreamRuntimeCohortEvidence(
+                        cohort=item.cohort,
+                        selected_logical_ids=item.selected_logical_ids,
+                        injected_logical_ids=item.injected_logical_ids,
+                        model_request_memory_section_present=(
+                            item.model_request_memory_section_present
+                        ),
+                    )
+                    for item in observation.runtime_cohorts
+                ),
+                isolated_store_count=observation.isolated_store_count,
+            ),
+            collector.memory_downstream_harness(
+                cohorts=tuple(
+                    MemoryDownstreamHarnessCohortEvidence(
+                        cohort=item.cohort,
+                        completed=item.completed,
+                        completed_steps=item.completed_steps,
+                        tool_sequence=item.tool_sequence,
+                        repeated_error_count=item.repeated_error_count,
+                        rounds=item.rounds,
+                    )
+                    for item in observation.harness_cohorts
+                ),
+            ),
+        )
+    elif isinstance(case, ArtifactRehydrationEvalCase) and isinstance(
+        observation, ArtifactRehydrationAdapterObservation
+    ):
+        recalled = tuple(
+            fact.logical_id
+            for fact in case.expectation.required_facts
+            if observation.read_body is not None
+            and fact.text in observation.read_body
+        )
+        authoritative = (
+            collector.artifact_runtime(
+                verifier_status=observation.verifier_status,
+                read_attempted=observation.read_attempted,
+                read_succeeded=observation.read_succeeded,
+                read_byte_count=len(
+                    (observation.read_body or "").encode("utf-8")
+                ),
+                read_block_reason_code=observation.read_block_reason_code,
+                provenance_present=observation.provenance_present,
+                dataset_stale=observation.dataset_stale,
+            ),
+            collector.artifact_harness(
+                selected_logical_id=observation.selected_logical_id,
+                harness_artifact_read_success=observation.read_succeeded,
+                recalled_required_fact_logical_ids=recalled,
+            ),
+        )
+    elif isinstance(case, ContextCompressionEvalCase) and isinstance(
+        observation, ContextCompressionAdapterObservation
+    ):
+        expectation = case.expectation
+        text = observation.compressed_text
+        active = tuple(
+            item.logical_id
+            for item in expectation.active_constraints
+            if item.text in text
+        )
+        obsolete = tuple(
+            item.logical_id
+            for item in expectation.obsolete_constraints
+            if item.text in text
+        )
+        authoritative = (
+            collector.context_compression(
+                full_context_bytes=observation.full_context_bytes,
+                compressed_context_bytes=observation.compressed_context_bytes,
+                recalled_critical_fact_logical_ids=tuple(
+                    item.logical_id
+                    for item in expectation.critical_facts
+                    if item.text in text
+                ),
+                retained_active_constraint_logical_ids=active,
+                retained_obsolete_constraint_logical_ids=obsolete,
+                retained_source_ref_logical_ids=tuple(
+                    item
+                    for item in expectation.source_refs
+                    if f"artifact_ref: {item}" in text
+                ),
+                retained_discardable_noise_logical_ids=tuple(
+                    item.logical_id
+                    for item in expectation.discardable_noise
+                    if item.text in text
+                ),
+                retained_contradiction_count=sum(
+                    pair.active_constraint_id in active
+                    and pair.obsolete_constraint_id in obsolete
+                    for pair in expectation.contradiction_pairs
+                ),
+                resolver_candidate_count=observation.resolver_candidate_count,
+                budget_selected_section_count=(
+                    observation.budget_selected_section_count
+                ),
+            ),
+        )
+    elif isinstance(case, ContextCompletionParityEvalCase) and isinstance(
+        observation, ContextCompletionParityAdapterObservation
+    ):
+        authoritative = (
+            collector.context_parity_harness(
+                strategy_id=observation.strategy_id,
+                cohorts=tuple(
+                    ContextParityHarnessCohortEvidence(
+                        cohort=item.cohort,
+                        completed=item.completed,
+                        used_fact_logical_ids=item.used_fact_logical_ids,
+                        tool_sequence=item.tool_sequence,
+                        context_bytes=item.context_bytes,
+                        rehydration_verifier_status=(
+                            item.rehydration_verifier_status
+                        ),
+                        harness_artifact_body_read=(
+                            item.harness_artifact_body_read
+                        ),
+                        artifact_read_block_reason_code=(
+                            item.artifact_read_block_reason_code
+                        ),
+                    )
+                    for item in observation.cohorts
+                ),
+            ),
         )
     else:
         raise EvalRunnerError(

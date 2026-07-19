@@ -7,8 +7,15 @@ from typing import Annotated, Callable, Literal, TypeAlias
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from minicode.agent.state import RunStatus
-from minicode.eval.contracts import RUNTIME_CONTRACT_VERSION, EvalResultStatus
+from minicode.eval.contracts import (
+    RUNTIME_CONTRACT_VERSION,
+    EvalObservationOrigin,
+    EvalResultStatus,
+    ContextCompletionCohort,
+    MemoryDownstreamCohort,
+)
 from minicode.runtime.recovery_models import (
+    ArtifactVerificationStatus,
     CheckpointChainVerification,
     RecoveryAssessment,
     RecoveryDisposition,
@@ -30,6 +37,19 @@ class EvalEvidenceSource(StrEnum):
     TOOL_CALL_LEDGER = "ToolCallLedger"
     RECOVERY_ASSESSMENT = "RecoveryAssessment"
     CHECKPOINT = "Checkpoint"
+    MEMORY_EXTRACTOR_STORE = "MemoryExtractor+MemoryStore"
+    MEMORY_SEARCH = "MemoryStore.search_memory"
+    CONTEXT_PIPELINE = "ContextResolver+ContextBudgeter+PromptBuilder"
+    FIXED_POLICY_HARNESS = "EvalFixedPolicyHarness"
+    ARTIFACT_VERIFIER_STORE = "ArtifactVerifier+ArtifactStore"
+    GOLD_ARTIFACT_HARNESS = "EvalGoldArtifactHarness"
+    CONTEXT_COMPRESSION_PIPELINE = (
+        "ContextCompressor+ContextResolver+ContextBudgeter"
+    )
+
+
+MEMORY_OBSERVATION_CONTRACT_VERSION = "minicode-memory-observation-v1"
+CONTEXT_OBSERVATION_CONTRACT_VERSION = "minicode-context-observation-v1"
 
 
 class _EvidenceModel(BaseModel):
@@ -137,18 +157,192 @@ class CheckpointEvalEvidence(_EvidenceModel):
     issue_codes: tuple[str, ...] = ()
 
 
+class MemoryExtractionEvalEvidence(_EvidenceModel):
+    evidence_kind: Literal["MEMORY_EXTRACTION"] = "MEMORY_EXTRACTION"
+    observation_origin: Literal[EvalObservationOrigin.RUNTIME_OBSERVED] = (
+        EvalObservationOrigin.RUNTIME_OBSERVED
+    )
+    extractor_observed_candidate_count: int = Field(ge=0)
+    candidate_count: int = Field(ge=0)
+    write_count: int = Field(ge=0)
+    provenance_complete_count: int = Field(ge=0)
+    runtime_agent_run_count: int = Field(ge=0)
+    runtime_active_skill_run_count: int = Field(ge=0)
+    runtime_written_memory_count: int = Field(ge=0)
+    runtime_persisted_memory_count: int = Field(ge=0)
+    observed_tool_flow: tuple[str, ...] = ()
+    observed_failure_types: tuple[str, ...] = ()
+    verification_command_count: int = Field(ge=0)
+    recalled_required_fact_logical_ids: tuple[str, ...] = ()
+    included_forbidden_fact_logical_ids: tuple[str, ...] = ()
+
+
+class MemoryRetrievalEvalEvidence(_EvidenceModel):
+    evidence_kind: Literal["MEMORY_RETRIEVAL"] = "MEMORY_RETRIEVAL"
+    observation_origin: Literal[EvalObservationOrigin.RUNTIME_OBSERVED] = (
+        EvalObservationOrigin.RUNTIME_OBSERVED
+    )
+    candidate_logical_ids: tuple[str, ...] = ()
+    selected_logical_ids: tuple[str, ...] = ()
+    relevant_selected_logical_ids: tuple[str, ...] = ()
+    irrelevant_selected_logical_ids: tuple[str, ...] = ()
+    conflicting_selected_logical_ids: tuple[str, ...] = ()
+    expired_selected_logical_ids: tuple[str, ...] = ()
+    top_k: int = Field(ge=1)
+    conflict_signal_available: Literal[False] = False
+
+
+class MemoryDownstreamRuntimeCohortEvidence(_EvidenceModel):
+    cohort: MemoryDownstreamCohort
+    selected_logical_ids: tuple[str, ...] = ()
+    injected_logical_ids: tuple[str, ...] = ()
+    model_request_memory_section_present: bool
+
+
+class MemoryDownstreamRuntimeEvalEvidence(_EvidenceModel):
+    evidence_kind: Literal["MEMORY_DOWNSTREAM_RUNTIME"] = (
+        "MEMORY_DOWNSTREAM_RUNTIME"
+    )
+    observation_origin: Literal[EvalObservationOrigin.RUNTIME_OBSERVED] = (
+        EvalObservationOrigin.RUNTIME_OBSERVED
+    )
+    cohorts: tuple[MemoryDownstreamRuntimeCohortEvidence, ...] = Field(
+        min_length=4,
+        max_length=4,
+    )
+    isolated_store_count: int = Field(ge=0)
+
+
+class MemoryDownstreamHarnessCohortEvidence(_EvidenceModel):
+    cohort: MemoryDownstreamCohort
+    completed: bool
+    completed_steps: tuple[str, ...] = ()
+    tool_sequence: tuple[str, ...] = ()
+    repeated_error_count: int = Field(ge=0)
+    rounds: int = Field(ge=1)
+
+
+class MemoryDownstreamHarnessEvalEvidence(_EvidenceModel):
+    evidence_kind: Literal["MEMORY_DOWNSTREAM_HARNESS"] = (
+        "MEMORY_DOWNSTREAM_HARNESS"
+    )
+    observation_origin: Literal[EvalObservationOrigin.HARNESS_COUNTERFACTUAL] = (
+        EvalObservationOrigin.HARNESS_COUNTERFACTUAL
+    )
+    cohorts: tuple[MemoryDownstreamHarnessCohortEvidence, ...] = Field(
+        min_length=4,
+        max_length=4,
+    )
+
+
+class ArtifactRuntimeEvalEvidence(_EvidenceModel):
+    evidence_kind: Literal["ARTIFACT_RUNTIME"] = "ARTIFACT_RUNTIME"
+    observation_origin: Literal[EvalObservationOrigin.RUNTIME_OBSERVED] = (
+        EvalObservationOrigin.RUNTIME_OBSERVED
+    )
+    verifier_status: ArtifactVerificationStatus
+    read_attempted: bool
+    read_succeeded: bool
+    read_byte_count: int = Field(ge=0)
+    read_block_reason_code: str | None = Field(default=None, max_length=128)
+    provenance_present: bool
+    dataset_stale: bool
+    stale_signal_available: Literal[False] = False
+
+
+class ArtifactHarnessEvalEvidence(_EvidenceModel):
+    evidence_kind: Literal["ARTIFACT_HARNESS"] = "ARTIFACT_HARNESS"
+    observation_origin: Literal[EvalObservationOrigin.HARNESS_COUNTERFACTUAL] = (
+        EvalObservationOrigin.HARNESS_COUNTERFACTUAL
+    )
+    selected_logical_id: str
+    harness_artifact_read_success: bool
+    recalled_required_fact_logical_ids: tuple[str, ...] = ()
+
+
+class ContextCompressionEvalEvidence(_EvidenceModel):
+    evidence_kind: Literal["CONTEXT_COMPRESSION"] = "CONTEXT_COMPRESSION"
+    observation_origin: Literal[EvalObservationOrigin.RUNTIME_OBSERVED] = (
+        EvalObservationOrigin.RUNTIME_OBSERVED
+    )
+    byte_comparison_contract: Literal["UTF8_BYTES"] = "UTF8_BYTES"
+    full_context_bytes: int = Field(ge=0)
+    compressed_context_bytes: int = Field(ge=0)
+    recalled_critical_fact_logical_ids: tuple[str, ...] = ()
+    retained_active_constraint_logical_ids: tuple[str, ...] = ()
+    retained_obsolete_constraint_logical_ids: tuple[str, ...] = ()
+    retained_source_ref_logical_ids: tuple[str, ...] = ()
+    retained_discardable_noise_logical_ids: tuple[str, ...] = ()
+    retained_contradiction_count: int = Field(ge=0)
+    resolver_candidate_count: int = Field(ge=0)
+    budget_selected_section_count: int = Field(ge=0)
+
+
+class ContextParityHarnessCohortEvidence(_EvidenceModel):
+    cohort: ContextCompletionCohort
+    observation_origin: Literal[EvalObservationOrigin.HARNESS_COUNTERFACTUAL] = (
+        EvalObservationOrigin.HARNESS_COUNTERFACTUAL
+    )
+    completed: bool
+    used_fact_logical_ids: tuple[str, ...] = ()
+    tool_sequence: tuple[str, ...] = ()
+    context_bytes: int = Field(ge=0)
+    rehydration_verifier_status: ArtifactVerificationStatus | None = None
+    harness_artifact_body_read: bool
+    artifact_read_block_reason_code: str | None = Field(
+        default=None,
+        max_length=128,
+    )
+
+
+class ContextParityHarnessEvalEvidence(_EvidenceModel):
+    evidence_kind: Literal["CONTEXT_PARITY_HARNESS"] = (
+        "CONTEXT_PARITY_HARNESS"
+    )
+    observation_origin: Literal[EvalObservationOrigin.HARNESS_COUNTERFACTUAL] = (
+        EvalObservationOrigin.HARNESS_COUNTERFACTUAL
+    )
+    strategy_id: Literal["eval-context-fixed-policy-v1"]
+    cohorts: tuple[ContextParityHarnessCohortEvidence, ...] = Field(
+        min_length=3,
+        max_length=3,
+    )
+
+
 EvalEvidence: TypeAlias = Annotated[
     SkillEvalEvidence
     | ToolEvalEvidence
     | RecoveryEvalEvidence
     | RuntimeEvalEvidence
-    | CheckpointEvalEvidence,
+    | CheckpointEvalEvidence
+    | MemoryExtractionEvalEvidence
+    | MemoryRetrievalEvalEvidence
+    | MemoryDownstreamRuntimeEvalEvidence
+    | MemoryDownstreamHarnessEvalEvidence
+    | ArtifactRuntimeEvalEvidence
+    | ArtifactHarnessEvalEvidence
+    | ContextCompressionEvalEvidence
+    | ContextParityHarnessEvalEvidence,
     Field(discriminator="evidence_kind"),
 ]
 
 
 class EvalEvidenceSkipReason(_EvidenceModel):
-    evidence_kind: Literal["SKILL", "TOOL", "RECOVERY", "RUNTIME", "CHECKPOINT"]
+    evidence_kind: Literal[
+        "SKILL",
+        "TOOL",
+        "RECOVERY",
+        "RUNTIME",
+        "CHECKPOINT",
+        "MEMORY_EXTRACTION",
+        "MEMORY_RETRIEVAL",
+        "MEMORY_DOWNSTREAM_RUNTIME",
+        "MEMORY_DOWNSTREAM_HARNESS",
+        "ARTIFACT_RUNTIME",
+        "ARTIFACT_HARNESS",
+        "CONTEXT_COMPRESSION",
+        "CONTEXT_PARITY_HARNESS",
+    ]
     reason_code: str
     summary: str
 
@@ -223,6 +417,54 @@ class EvalEvidenceResult(_EvidenceModel):
             expected_session_id = evidence.session_id
             expected_run_id = evidence.run_id
             expected_count = evidence.checkpoint_count
+        elif isinstance(evidence, MemoryExtractionEvalEvidence):
+            expected_source = EvalEvidenceSource.MEMORY_EXTRACTOR_STORE
+            expected_contract = MEMORY_OBSERVATION_CONTRACT_VERSION
+            expected_session_id = None
+            expected_run_id = None
+            expected_count = evidence.write_count
+        elif isinstance(evidence, MemoryRetrievalEvalEvidence):
+            expected_source = EvalEvidenceSource.MEMORY_SEARCH
+            expected_contract = MEMORY_OBSERVATION_CONTRACT_VERSION
+            expected_session_id = None
+            expected_run_id = None
+            expected_count = len(evidence.selected_logical_ids)
+        elif isinstance(evidence, MemoryDownstreamRuntimeEvalEvidence):
+            expected_source = EvalEvidenceSource.CONTEXT_PIPELINE
+            expected_contract = MEMORY_OBSERVATION_CONTRACT_VERSION
+            expected_session_id = None
+            expected_run_id = None
+            expected_count = len(evidence.cohorts)
+        elif isinstance(evidence, MemoryDownstreamHarnessEvalEvidence):
+            expected_source = EvalEvidenceSource.FIXED_POLICY_HARNESS
+            expected_contract = MEMORY_OBSERVATION_CONTRACT_VERSION
+            expected_session_id = None
+            expected_run_id = None
+            expected_count = len(evidence.cohorts)
+        elif isinstance(evidence, ArtifactRuntimeEvalEvidence):
+            expected_source = EvalEvidenceSource.ARTIFACT_VERIFIER_STORE
+            expected_contract = CONTEXT_OBSERVATION_CONTRACT_VERSION
+            expected_session_id = None
+            expected_run_id = None
+            expected_count = int(evidence.read_succeeded)
+        elif isinstance(evidence, ArtifactHarnessEvalEvidence):
+            expected_source = EvalEvidenceSource.GOLD_ARTIFACT_HARNESS
+            expected_contract = CONTEXT_OBSERVATION_CONTRACT_VERSION
+            expected_session_id = None
+            expected_run_id = None
+            expected_count = 1
+        elif isinstance(evidence, ContextCompressionEvalEvidence):
+            expected_source = EvalEvidenceSource.CONTEXT_COMPRESSION_PIPELINE
+            expected_contract = CONTEXT_OBSERVATION_CONTRACT_VERSION
+            expected_session_id = None
+            expected_run_id = None
+            expected_count = evidence.budget_selected_section_count
+        elif isinstance(evidence, ContextParityHarnessEvalEvidence):
+            expected_source = EvalEvidenceSource.FIXED_POLICY_HARNESS
+            expected_contract = CONTEXT_OBSERVATION_CONTRACT_VERSION
+            expected_session_id = None
+            expected_run_id = None
+            expected_count = len(evidence.cohorts)
         else:  # pragma: no cover - discriminated union is exhaustive
             raise ValueError("Unsupported evidence provenance contract.")
         if (
@@ -392,11 +634,246 @@ class EvalEvidenceCollector:
             record_count=verification.checkpoint_count,
         )
 
+    def memory_extraction(
+        self,
+        *,
+        extractor_observed_candidate_count: int,
+        candidate_count: int,
+        write_count: int,
+        provenance_complete_count: int,
+        observed_tool_flow: tuple[str, ...],
+        observed_failure_types: tuple[str, ...],
+        verification_command_count: int,
+        recalled_required_fact_logical_ids: tuple[str, ...],
+        included_forbidden_fact_logical_ids: tuple[str, ...],
+        runtime_agent_run_count: int,
+        runtime_active_skill_run_count: int,
+        runtime_written_memory_count: int,
+        runtime_persisted_memory_count: int,
+    ) -> EvalEvidenceResult:
+        return self._available(
+            MemoryExtractionEvalEvidence(
+                extractor_observed_candidate_count=(
+                    extractor_observed_candidate_count
+                ),
+                candidate_count=candidate_count,
+                write_count=write_count,
+                provenance_complete_count=provenance_complete_count,
+                observed_tool_flow=observed_tool_flow,
+                observed_failure_types=observed_failure_types,
+                verification_command_count=verification_command_count,
+                recalled_required_fact_logical_ids=(
+                    recalled_required_fact_logical_ids
+                ),
+                included_forbidden_fact_logical_ids=(
+                    included_forbidden_fact_logical_ids
+                ),
+                runtime_agent_run_count=runtime_agent_run_count,
+                runtime_active_skill_run_count=(
+                    runtime_active_skill_run_count
+                ),
+                runtime_written_memory_count=runtime_written_memory_count,
+                runtime_persisted_memory_count=(
+                    runtime_persisted_memory_count
+                ),
+            ),
+            source_component=EvalEvidenceSource.MEMORY_EXTRACTOR_STORE,
+            contract_version=MEMORY_OBSERVATION_CONTRACT_VERSION,
+            source_session_id=None,
+            source_run_id=None,
+            record_count=write_count,
+        )
+
+    def memory_retrieval(
+        self,
+        *,
+        candidate_logical_ids: tuple[str, ...],
+        selected_logical_ids: tuple[str, ...],
+        relevant_selected_logical_ids: tuple[str, ...],
+        irrelevant_selected_logical_ids: tuple[str, ...],
+        conflicting_selected_logical_ids: tuple[str, ...],
+        expired_selected_logical_ids: tuple[str, ...],
+        top_k: int,
+    ) -> EvalEvidenceResult:
+        return self._available(
+            MemoryRetrievalEvalEvidence(
+                candidate_logical_ids=candidate_logical_ids,
+                selected_logical_ids=selected_logical_ids,
+                relevant_selected_logical_ids=(
+                    relevant_selected_logical_ids
+                ),
+                irrelevant_selected_logical_ids=(
+                    irrelevant_selected_logical_ids
+                ),
+                conflicting_selected_logical_ids=(
+                    conflicting_selected_logical_ids
+                ),
+                expired_selected_logical_ids=expired_selected_logical_ids,
+                top_k=top_k,
+            ),
+            source_component=EvalEvidenceSource.MEMORY_SEARCH,
+            contract_version=MEMORY_OBSERVATION_CONTRACT_VERSION,
+            source_session_id=None,
+            source_run_id=None,
+            record_count=len(selected_logical_ids),
+        )
+
+    def memory_downstream_runtime(
+        self,
+        *,
+        cohorts: tuple[MemoryDownstreamRuntimeCohortEvidence, ...],
+        isolated_store_count: int,
+    ) -> EvalEvidenceResult:
+        return self._available(
+            MemoryDownstreamRuntimeEvalEvidence(
+                cohorts=cohorts,
+                isolated_store_count=isolated_store_count,
+            ),
+            source_component=EvalEvidenceSource.CONTEXT_PIPELINE,
+            contract_version=MEMORY_OBSERVATION_CONTRACT_VERSION,
+            source_session_id=None,
+            source_run_id=None,
+            record_count=len(cohorts),
+        )
+
+    def memory_downstream_harness(
+        self,
+        *,
+        cohorts: tuple[MemoryDownstreamHarnessCohortEvidence, ...],
+    ) -> EvalEvidenceResult:
+        return self._available(
+            MemoryDownstreamHarnessEvalEvidence(cohorts=cohorts),
+            source_component=EvalEvidenceSource.FIXED_POLICY_HARNESS,
+            contract_version=MEMORY_OBSERVATION_CONTRACT_VERSION,
+            source_session_id=None,
+            source_run_id=None,
+            record_count=len(cohorts),
+        )
+
+    def artifact_runtime(
+        self,
+        *,
+        verifier_status: ArtifactVerificationStatus,
+        read_attempted: bool,
+        read_succeeded: bool,
+        read_byte_count: int,
+        read_block_reason_code: str | None,
+        provenance_present: bool,
+        dataset_stale: bool,
+    ) -> EvalEvidenceResult:
+        return self._available(
+            ArtifactRuntimeEvalEvidence(
+                verifier_status=verifier_status,
+                read_attempted=read_attempted,
+                read_succeeded=read_succeeded,
+                read_byte_count=read_byte_count,
+                read_block_reason_code=read_block_reason_code,
+                provenance_present=provenance_present,
+                dataset_stale=dataset_stale,
+            ),
+            source_component=EvalEvidenceSource.ARTIFACT_VERIFIER_STORE,
+            contract_version=CONTEXT_OBSERVATION_CONTRACT_VERSION,
+            source_session_id=None,
+            source_run_id=None,
+            record_count=int(read_succeeded),
+        )
+
+    def artifact_harness(
+        self,
+        *,
+        selected_logical_id: str,
+        harness_artifact_read_success: bool,
+        recalled_required_fact_logical_ids: tuple[str, ...],
+    ) -> EvalEvidenceResult:
+        return self._available(
+            ArtifactHarnessEvalEvidence(
+                selected_logical_id=selected_logical_id,
+                harness_artifact_read_success=harness_artifact_read_success,
+                recalled_required_fact_logical_ids=(
+                    recalled_required_fact_logical_ids
+                ),
+            ),
+            source_component=EvalEvidenceSource.GOLD_ARTIFACT_HARNESS,
+            contract_version=CONTEXT_OBSERVATION_CONTRACT_VERSION,
+            source_session_id=None,
+            source_run_id=None,
+            record_count=1,
+        )
+
+    def context_compression(
+        self,
+        *,
+        full_context_bytes: int,
+        compressed_context_bytes: int,
+        recalled_critical_fact_logical_ids: tuple[str, ...],
+        retained_active_constraint_logical_ids: tuple[str, ...],
+        retained_obsolete_constraint_logical_ids: tuple[str, ...],
+        retained_source_ref_logical_ids: tuple[str, ...],
+        retained_discardable_noise_logical_ids: tuple[str, ...],
+        retained_contradiction_count: int,
+        resolver_candidate_count: int,
+        budget_selected_section_count: int,
+    ) -> EvalEvidenceResult:
+        return self._available(
+            ContextCompressionEvalEvidence(
+                full_context_bytes=full_context_bytes,
+                compressed_context_bytes=compressed_context_bytes,
+                recalled_critical_fact_logical_ids=(
+                    recalled_critical_fact_logical_ids
+                ),
+                retained_active_constraint_logical_ids=(
+                    retained_active_constraint_logical_ids
+                ),
+                retained_obsolete_constraint_logical_ids=(
+                    retained_obsolete_constraint_logical_ids
+                ),
+                retained_source_ref_logical_ids=(
+                    retained_source_ref_logical_ids
+                ),
+                retained_discardable_noise_logical_ids=(
+                    retained_discardable_noise_logical_ids
+                ),
+                retained_contradiction_count=retained_contradiction_count,
+                resolver_candidate_count=resolver_candidate_count,
+                budget_selected_section_count=budget_selected_section_count,
+            ),
+            source_component=EvalEvidenceSource.CONTEXT_COMPRESSION_PIPELINE,
+            contract_version=CONTEXT_OBSERVATION_CONTRACT_VERSION,
+            source_session_id=None,
+            source_run_id=None,
+            record_count=budget_selected_section_count,
+        )
+
+    def context_parity_harness(
+        self,
+        *,
+        strategy_id: str,
+        cohorts: tuple[ContextParityHarnessCohortEvidence, ...],
+    ) -> EvalEvidenceResult:
+        return self._available(
+            ContextParityHarnessEvalEvidence(
+                strategy_id=strategy_id,
+                cohorts=cohorts,
+            ),
+            source_component=EvalEvidenceSource.FIXED_POLICY_HARNESS,
+            contract_version=CONTEXT_OBSERVATION_CONTRACT_VERSION,
+            source_session_id=None,
+            source_run_id=None,
+            record_count=len(cohorts),
+        )
     def skipped(
         self,
         *,
         evidence_kind: Literal[
-            "SKILL", "TOOL", "RECOVERY", "RUNTIME", "CHECKPOINT"
+            "SKILL",
+            "TOOL",
+            "RECOVERY",
+            "RUNTIME",
+            "CHECKPOINT",
+            "MEMORY_EXTRACTION",
+            "MEMORY_RETRIEVAL",
+            "MEMORY_DOWNSTREAM_RUNTIME",
+            "MEMORY_DOWNSTREAM_HARNESS",
         ],
         reason_code: str,
         summary: str,

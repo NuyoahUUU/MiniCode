@@ -4,6 +4,7 @@ import io
 import json
 import sqlite3
 import sys
+from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -145,6 +146,7 @@ def run_eval(
             f"Metrics: {summary.dataset_id}@{summary.dataset_version} "
             f"kind={summary.summary_kind}"
         )
+    _echo_eval_boundaries(report)
     typer.echo(f"Skill metrics: {report.skill_metrics_status}")
     typer.echo(f"Report ID: {report.report_id}")
     typer.echo(f"Generation ID: {report.generation_id}")
@@ -168,6 +170,53 @@ def verify_eval_report_command(
         raise typer.Exit(code=4) from exc
     typer.echo(f"Report verified: {report.report_id}")
     typer.echo(f"Report semantic hash: {report.report_semantic_hash}")
+    _echo_eval_boundaries(report)
+
+
+def _echo_eval_boundaries(report) -> None:
+    typer.echo("Evaluation boundary: DETERMINISTIC_CONTRACT")
+    typer.echo("Live provider boundary: LIVE_PROVIDER_NOT_EVALUATED")
+    descriptors = tuple(
+        descriptor
+        for summary in report.metric_summaries
+        for descriptor in (getattr(summary, "metric_descriptors", None) or ())
+    )
+    if not descriptors:
+        return
+    capability_counts = Counter(
+        descriptor.capability_class.value for descriptor in descriptors
+    )
+    typer.echo(
+        "Metric capability classes: "
+        + " ".join(
+            f"{name}={capability_counts[name]}"
+            for name in (
+                "CURRENT_RUNTIME_CAPABILITY",
+                "HARNESS_COUNTERFACTUAL",
+                "OBSERVATIONAL_GAP",
+                "LIVE_PROVIDER_ONLY",
+            )
+        )
+    )
+    origin_counts = Counter(
+        getattr(
+            descriptor.observation_origin,
+            "value",
+            descriptor.observation_origin,
+        )
+        for descriptor in descriptors
+    )
+    typer.echo(
+        "Metric observation origins: "
+        + " ".join(
+            f"{name}={origin_counts[name]}"
+            for name in (
+                "RUNTIME_OBSERVED",
+                "HARNESS_COUNTERFACTUAL",
+                "NOT_OBSERVED",
+            )
+        )
+    )
 
 
 @eval_app.command("gate")

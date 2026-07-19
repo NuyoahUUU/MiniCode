@@ -1,0 +1,15 @@
+{
+  "adapter_id": "CONTEXT_COMPRESSION_V1",
+  "capability_contract_version": "minicode-capability-contract-v1",
+  "case_count": 6,
+  "case_schema_version": 1,
+  "cases_path": "cases.jsonl",
+  "dataset_content_sha256": "69516020c058fca6ce588ace8a2242eb189bb66be11153355a7189823a52a185",
+  "dataset_id": "context-compression",
+  "dataset_version": "1.0.0",
+  "eval_kind": "CONTEXT_COMPRESSION",
+  "fixture_root": "fixtures",
+  "required_capabilities": [],
+  "runtime_contract_version": "minicode-runtime-contract-v1",
+  "schema_version": 1
+}

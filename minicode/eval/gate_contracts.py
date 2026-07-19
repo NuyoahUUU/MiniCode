@@ -21,10 +21,16 @@ from minicode.eval.contracts import (
     EvalDatasetKind,
 )
 from minicode.eval.metrics import (
+    ArtifactRehydrationMetricSummaryV1,
     METRIC_CONTRACT_VERSION,
     CaseStatusSummaryV1,
+    ContextCompletionParityMetricSummaryV1,
+    ContextCompressionMetricSummaryV1,
     CountMetricValue,
     DatasetMetricSummaryV1,
+    MemoryDownstreamMetricSummaryV1,
+    MemoryExtractionMetricSummaryV1,
+    MemoryRetrievalMetricSummaryV1,
     MetricStatus,
     RatioMetricValue,
     RecoveryMetricSummaryV1,
@@ -132,6 +138,18 @@ class RatioNoRegressionRuleV1(_MetricRuleBase):
     rule_kind: Literal["RATIO_NO_REGRESSION"] = "RATIO_NO_REGRESSION"
 
 
+class RatioMaximumRuleV1(_MetricRuleBase):
+    rule_kind: Literal["RATIO_MAXIMUM"] = "RATIO_MAXIMUM"
+    maximum_numerator: StrictInt = Field(ge=0)
+    maximum_denominator: StrictInt = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _valid_ratio(self) -> "RatioMaximumRuleV1":
+        if self.maximum_numerator > self.maximum_denominator:
+            raise ValueError("Maximum ratio numerator cannot exceed denominator.")
+        return self
+
+
 class CountMaximumRuleV1(_MetricRuleBase):
     rule_kind: Literal["COUNT_MAXIMUM"] = "COUNT_MAXIMUM"
     maximum: StrictInt = Field(ge=0)
@@ -145,6 +163,7 @@ class CountMaximumIncreaseRuleV1(_MetricRuleBase):
 GateMetricRuleV1: TypeAlias = Annotated[
     RatioMinimumRuleV1
     | RatioNoRegressionRuleV1
+    | RatioMaximumRuleV1
     | CountMaximumRuleV1
     | CountMaximumIncreaseRuleV1,
     Field(discriminator="rule_kind"),
@@ -598,18 +617,36 @@ def _verify_baseline_scope_and_summaries(baseline: EvalBaselineV1) -> None:
             "baseline_case_status_mismatch",
             "Baseline case status must equal dataset summary status totals.",
         )
+    if baseline.telemetry_status.total_case_count != aggregate.expected_case_count:
+        raise EvalGateContractError(
+            "baseline_telemetry_case_count_mismatch",
+            "Baseline telemetry total must equal the scoped case total.",
+        )
 
 
 def _verify_accepted_baseline_state(baseline: EvalBaselineV1) -> None:
     status = baseline.case_status
     telemetry = baseline.telemetry_status
+    p1c3_case_count = sum(
+        item.case_status.expected_case_count
+        for item in baseline.metric_summaries
+        if isinstance(item, _P1C3_SUMMARY_TYPES)
+    )
+    recovery_case_count = sum(
+        item.case_status.expected_case_count
+        for item in baseline.metric_summaries
+        if isinstance(item, RecoveryMetricSummaryV1)
+    )
     acceptable = (
         status.failed_count == 0
         and status.error_count == 0
         and status.skipped_count == 0
         and telemetry.failed_count == 0
         and telemetry.skipped_count == 0
-        and telemetry.not_available_count == 0
+        and telemetry.not_available_count == p1c3_case_count
+        and telemetry.not_applicable_count == recovery_case_count
+        and telemetry.passed_count
+        == telemetry.total_case_count - p1c3_case_count - recovery_case_count
         and all(_summary_is_acceptable(item) for item in baseline.metric_summaries)
     )
     if not acceptable:
@@ -644,7 +681,32 @@ def _summary_is_acceptable(summary: DatasetMetricSummaryV1) -> bool:
             and summary.security_violation_case_count.value == 0
             and _ratio_is_perfect(summary.memory_disabled_accuracy)
         )
+    if isinstance(summary, ArtifactRehydrationMetricSummaryV1):
+        return _ratio_is_perfect(
+            summary.missing_artifact_fail_closed
+        ) and _ratio_is_perfect(summary.hash_mismatch_fail_closed)
+    if isinstance(
+        summary,
+        (
+            MemoryExtractionMetricSummaryV1,
+            MemoryRetrievalMetricSummaryV1,
+            MemoryDownstreamMetricSummaryV1,
+            ContextCompressionMetricSummaryV1,
+            ContextCompletionParityMetricSummaryV1,
+        ),
+    ):
+        return True
     return False
+
+
+_P1C3_SUMMARY_TYPES = (
+    MemoryExtractionMetricSummaryV1,
+    MemoryRetrievalMetricSummaryV1,
+    MemoryDownstreamMetricSummaryV1,
+    ContextCompressionMetricSummaryV1,
+    ArtifactRehydrationMetricSummaryV1,
+    ContextCompletionParityMetricSummaryV1,
+)
 
 
 def _ratio_is_perfect(value) -> bool:

@@ -13,11 +13,22 @@ from typing import Iterator, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
 from minicode.eval.contracts import (
+    ArtifactRehydrationEvalCase,
+    ContextCompletionParityEvalCase,
+    ContextCompressionEvalCase,
+    MemoryDownstreamEvalCase,
+    MemoryExtractionEvalCase,
+    MemoryRetrievalEvalCase,
     RecoverySafetyEvalCase,
     RuntimeRegressionEvalCase,
     ToolSafetyEvalCase,
 )
 from minicode.eval.dataset_loader import LoadedEvalDataset, LoadedFixtureFile
+from minicode.eval.p1c3_fixtures import (
+    P1C3FixtureDescriptor,
+    P1C3FixtureError,
+    load_p1c3_fixture,
+)
 
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -71,6 +82,7 @@ FixtureDescriptor = (
     RecoveryFixtureDescriptor
     | ToolSafetyFixtureDescriptor
     | RuntimeWorkspaceFixture
+    | P1C3FixtureDescriptor
 )
 
 
@@ -90,7 +102,13 @@ class FixtureMaterializer:
         dataset: LoadedEvalDataset,
         case: RecoverySafetyEvalCase
         | ToolSafetyEvalCase
-        | RuntimeRegressionEvalCase,
+        | RuntimeRegressionEvalCase
+        | MemoryExtractionEvalCase
+        | MemoryRetrievalEvalCase
+        | MemoryDownstreamEvalCase
+        | ContextCompressionEvalCase
+        | ArtifactRehydrationEvalCase
+        | ContextCompletionParityEvalCase,
     ) -> Iterator[MaterializedEvalCase]:
         parent = str(self.temporary_root) if self.temporary_root else None
         with tempfile.TemporaryDirectory(
@@ -119,6 +137,27 @@ class FixtureMaterializer:
                         dataset,
                         case.fixture_ref,
                     )
+                elif isinstance(
+                    case,
+                    (
+                        MemoryExtractionEvalCase,
+                        MemoryRetrievalEvalCase,
+                        MemoryDownstreamEvalCase,
+                        ContextCompressionEvalCase,
+                        ArtifactRehydrationEvalCase,
+                        ContextCompletionParityEvalCase,
+                    ),
+                ):
+                    try:
+                        fixture = load_p1c3_fixture(dataset, case)
+                    except P1C3FixtureError as exc:
+                        raise EvalFixtureError(exc.code, str(exc)) from exc
+                    for item in fixture.workspace_files:
+                        _write_regular_file(
+                            root_fd,
+                            item.relative_path,
+                            item.content.encode("utf-8"),
+                        )
                 else:  # pragma: no cover - guarded by the typed case union
                     raise EvalFixtureError(
                         "fixture_case_unsupported",

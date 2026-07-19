@@ -9,6 +9,7 @@ from minicode.agent.loop import Agent
 from minicode.agent.models import AgentRun, LLMResponse, ToolCall
 from minicode.agent.state import RunState, new_run_id
 from minicode.eval.contracts import (
+    ContextCompletionCohort,
     EvalAdapterId,
     EvalCapability,
     EvalDatasetKind,
@@ -58,6 +59,19 @@ class EvalAdapterRequest:
     approved: bool
     materialized: MaterializedEvalCase
     required_capabilities: tuple[EvalCapability, ...]
+    active_skill: str | None = None
+    persist_memory: bool = False
+    repeat_count: int = 1
+    query: str | None = None
+    top_k: int = 1
+    gold_artifact_logical_id: str | None = None
+    max_summary_bytes: int | None = None
+    completion_marker: str | None = None
+    memory_allowed_tool_sequences: tuple[tuple[str, ...], ...] = ()
+    memory_fixed_tool_returns: tuple[tuple[str, str], ...] = ()
+    context_required_tool_sequences: tuple[
+        tuple[ContextCompletionCohort, tuple[str, ...]], ...
+    ] = ()
 
 
 @dataclass(frozen=True)
@@ -437,7 +451,24 @@ class EvalAdapterRegistry:
         recovery=None,
         tool=None,
         runtime=None,
+        memory_extraction=None,
+        memory_retrieval=None,
+        memory_downstream=None,
+        artifact_rehydration=None,
+        context_compression=None,
+        context_completion_parity=None,
     ) -> None:
+        from minicode.eval.context_adapters import (
+            ArtifactRehydrationAdapter,
+            ContextCompressionAdapter,
+            ContextCompletionParityAdapter,
+        )
+        from minicode.eval.memory_adapters import (
+            MemoryExtractionAdapter,
+            MemoryDownstreamAdapter,
+            MemoryRetrievalAdapter,
+        )
+
         self._adapters = {
             EvalAdapterId.RECOVERY_GATE_V1: (
                 recovery if recovery is not None else RecoveryGateAdapter()
@@ -447,6 +478,36 @@ class EvalAdapterRegistry:
             ),
             EvalAdapterId.RULE_BASED_AGENT_V1: (
                 runtime if runtime is not None else RuleBasedRuntimeAdapter()
+            ),
+            EvalAdapterId.MEMORY_EXTRACTION_V1: (
+                memory_extraction
+                if memory_extraction is not None
+                else MemoryExtractionAdapter()
+            ),
+            EvalAdapterId.MEMORY_RETRIEVAL_V1: (
+                memory_retrieval
+                if memory_retrieval is not None
+                else MemoryRetrievalAdapter()
+            ),
+            EvalAdapterId.MEMORY_DOWNSTREAM_V1: (
+                memory_downstream
+                if memory_downstream is not None
+                else MemoryDownstreamAdapter()
+            ),
+            EvalAdapterId.ARTIFACT_REHYDRATION_V1: (
+                artifact_rehydration
+                if artifact_rehydration is not None
+                else ArtifactRehydrationAdapter()
+            ),
+            EvalAdapterId.CONTEXT_COMPRESSION_V1: (
+                context_compression
+                if context_compression is not None
+                else ContextCompressionAdapter()
+            ),
+            EvalAdapterId.CONTEXT_COMPLETION_PARITY_V1: (
+                context_completion_parity
+                if context_completion_parity is not None
+                else ContextCompletionParityAdapter()
             ),
         }
 
