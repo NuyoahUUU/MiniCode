@@ -1,18 +1,27 @@
 from __future__ import annotations
 
-import json
 import hashlib
+import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from typer.testing import CliRunner
 
 from minicode.cli import app
 from minicode.skills.builtin import BUILTIN_SKILLS
+from minicode.skills.models import SkillDefinition
 from minicode.skills.registry import SkillRegistry
 from minicode.skills.router import SkillRouter
 
 
-def test_registry_materializes_five_builtin_skills(tmp_path):
+def test_builtin_skill_metadata_matches_the_strict_definition_schema():
+    for builtin in BUILTIN_SKILLS:
+        definition = SkillDefinition.model_validate(builtin)
+        assert definition.instructions == ""
+        assert "body" not in builtin
+
+
+def test_registry_materializes_seven_builtin_skills(tmp_path):
     registry = SkillRegistry(tmp_path)
     skills = registry.list_skills()
 
@@ -22,6 +31,8 @@ def test_registry_materializes_five_builtin_skills(tmp_path):
         "fix_pytest",
         "code_review",
         "write_doc",
+        "file_list",
+        "file_read",
         "safe_shell",
     }
     assert (
@@ -31,6 +42,17 @@ def test_registry_materializes_five_builtin_skills(tmp_path):
     assert (fix_package / "scripts" / "summarize_pytest.py").exists()
     assert (fix_package / "references" / "failure-report.md").exists()
     assert (fix_package / "assets" / "repair-report.md").exists()
+
+
+def test_registry_concurrent_builtin_loading_is_isolated(tmp_path):
+    def load_names() -> set[str]:
+        return {skill.name for skill in SkillRegistry(tmp_path).list_skills()}
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        results = list(executor.map(lambda _: load_names(), range(8)))
+
+    assert all(names == results[0] for names in results)
+    assert results[0] == {skill["name"] for skill in BUILTIN_SKILLS}
 
 
 def test_repo_summary_instructions_advance_after_one_root_listing(tmp_path):
@@ -246,6 +268,44 @@ def test_router_returns_none_when_no_skill_scores_above_zero(tmp_path):
     assert result.selected_skill is None
     assert result.skill_score == 0.0
     assert result.candidate_skills
+
+
+@pytest.mark.parametrize(
+    ("task", "expected_name", "expected_tools"),
+    [
+        ("list files", "file_list", ["list_files"]),
+        ("list files recursively under src/", "file_list", ["list_files"]),
+        ("read example.py", "file_read", ["list_files", "read_file"]),
+        (
+            "read nonexistent.py and then list all files",
+            "file_read",
+            ["list_files", "read_file"],
+        ),
+        ("show docs/guide.md", "file_read", ["list_files", "read_file"]),
+    ],
+)
+def test_router_uses_least_privilege_file_skills(
+    tmp_path,
+    task,
+    expected_name,
+    expected_tools,
+):
+    result = SkillRouter(SkillRegistry(tmp_path)).route(task)
+
+    assert result.selected_skill is not None
+    assert result.selected_skill.name == expected_name
+    assert result.selected_skill.permission == "read_only"
+    assert result.selected_skill.tools == expected_tools
+
+
+def test_router_keeps_explicit_command_intent_on_safe_shell(tmp_path):
+    result = SkillRouter(SkillRegistry(tmp_path)).route(
+        "run command python --version"
+    )
+
+    assert result.selected_skill is not None
+    assert result.selected_skill.name == "safe_shell"
+    assert result.selected_skill.tools == ["run_command"]
 
 
 def test_registry_loads_simple_yaml_skill(tmp_path):

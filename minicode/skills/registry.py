@@ -3,11 +3,15 @@ from __future__ import annotations
 import json
 import hashlib
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
 from minicode.skills.builtin import write_builtin_skills
 from minicode.skills.models import SkillDefinition
+
+
+_REGISTRY_LOCK = threading.RLock()
 
 
 class SkillRegistry:
@@ -22,22 +26,27 @@ class SkillRegistry:
         self._initialized = False
 
     def initialize(self) -> None:
-        if self._initialized:
-            return
-        self._validate_root()
-        if not self.read_only:
-            write_builtin_skills(self.root)
-        self._initialized = True
+        with _REGISTRY_LOCK:
+            if self._initialized:
+                return
+            self._validate_root()
+            if not self.read_only:
+                write_builtin_skills(self.root)
+            self._initialized = True
 
     def list_skills(self) -> list[SkillDefinition]:
-        return [self.load_definition(item.name) for item in self.list_metadata()]
+        with _REGISTRY_LOCK:
+            return [
+                self.load_definition(item.name) for item in self.list_metadata()
+            ]
 
     def list_metadata(self) -> list[SkillDefinition]:
-        sources = self._discover_sources()
-        return [
-            self._load_source(path, metadata_only=True)
-            for _, path in sorted(sources.items())
-        ]
+        with _REGISTRY_LOCK:
+            sources = self._discover_sources()
+            return [
+                self._load_source(path, metadata_only=True)
+                for _, path in sorted(sources.items())
+            ]
 
     def compact_catalog(
         self,
@@ -53,12 +62,13 @@ class SkillRegistry:
         return self.load_definition(name)
 
     def load_definition(self, name: str) -> SkillDefinition:
-        sources = self._discover_sources()
-        try:
-            path = sources[name]
-        except KeyError as exc:
-            raise KeyError(f"Unknown skill: {name}") from exc
-        return self._load_source(path, metadata_only=False)
+        with _REGISTRY_LOCK:
+            sources = self._discover_sources()
+            try:
+                path = sources[name]
+            except KeyError as exc:
+                raise KeyError(f"Unknown skill: {name}") from exc
+            return self._load_source(path, metadata_only=False)
 
     def _discover_sources(self) -> dict[str, Path]:
         self.initialize()

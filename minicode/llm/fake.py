@@ -36,10 +36,13 @@ class RuleBasedLLM(BaseLLM):
             )
         if self._is_fix_pytest_task(task):
             return self._next_fix_pytest_response(task, context, steps)
-        if self._tool_names(tools) == {"run_command"}:
-            return self._next_safe_shell_response(task, steps)
-
         tool_names = self._tool_names(tools)
+        if tool_names == {"run_command"}:
+            return self._next_safe_shell_response(task, steps)
+        if tool_names == {"list_files"}:
+            return self._next_file_list_response(task, steps)
+        if tool_names == {"list_files", "read_file"}:
+            return self._next_file_read_response(task, steps)
         if "git_diff" in tool_names and "list_files" not in tool_names:
             if not PlannerState(steps).has_called("git_diff"):
                 return LLMResponse(
@@ -114,6 +117,71 @@ class RuleBasedLLM(BaseLLM):
             final_answer=summary,
         )
 
+    def _next_file_list_response(
+        self,
+        task: str,
+        steps: list[AgentStep],
+    ) -> LLMResponse:
+        path = self._requested_list_path(task)
+        if not steps:
+            return LLMResponse(
+                thought="List the requested workspace path with the read-only tool.",
+                tool_call=ToolCall(
+                    name="list_files",
+                    arguments={"path": path, "max_files": 160},
+                ),
+            )
+        result = steps[-1].tool_result
+        if result is None or result.name != "list_files":
+            return LLMResponse(
+                thought="No file-list observation is available.",
+                final_answer="The requested file listing produced no result.",
+            )
+        return LLMResponse(
+            thought="The file-list observation is available; report it directly.",
+            final_answer=f"Files under {path}:\n\n{result.content}",
+        )
+
+    def _next_file_read_response(
+        self,
+        task: str,
+        steps: list[AgentStep],
+    ) -> LLMResponse:
+        target = self._requested_file_path(task)
+        state = PlannerState(steps)
+        if not state.has_called("list_files"):
+            return LLMResponse(
+                thought="List workspace files before reading the requested path.",
+                tool_call=ToolCall(
+                    name="list_files",
+                    arguments={"path": ".", "max_files": 160},
+                ),
+            )
+        if target and not state.has_called("read_file", target):
+            return LLMResponse(
+                thought=f"Read the requested workspace file {target}.",
+                tool_call=ToolCall(
+                    name="read_file",
+                    arguments={"path": target, "max_chars": 10000},
+                ),
+            )
+        if target:
+            for step in reversed(steps):
+                result = step.tool_result
+                if (
+                    result is not None
+                    and result.name == "read_file"
+                    and result.data.get("path") == target
+                ):
+                    return LLMResponse(
+                        thought="The requested file observation is available.",
+                        final_answer=f"Content of {target}:\n\n{result.content}",
+                    )
+        return LLMResponse(
+            thought="The requested path was not present in the workspace listing.",
+            final_answer=f"The requested workspace file was not found: {target or '(missing path)' }.",
+        )
+
     def _next_safe_shell_response(
         self,
         task: str,
@@ -162,6 +230,28 @@ class RuleBasedLLM(BaseLLM):
             if lowered.startswith(prefix):
                 return stripped[len(prefix) :].strip()
         return ""
+
+    @staticmethod
+    def _requested_list_path(task: str) -> str:
+        match = re.search(
+            r"\b(?:under|in)\s+([\w./-]+)",
+            task,
+            flags=re.IGNORECASE,
+        )
+        if match and match.group(1).lower() not in {"current", "the"}:
+            return match.group(1).rstrip(".,:;")
+        return "."
+
+    @staticmethod
+    def _requested_file_path(task: str) -> str | None:
+        match = re.search(
+            r"\b(?:read|show|view|cat)\s+([\w./-]+)",
+            task,
+            flags=re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        return match.group(1).rstrip(".,:;")
 
     def _next_fix_pytest_response(
         self,

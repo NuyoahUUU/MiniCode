@@ -11,7 +11,7 @@ BUILTIN_SKILLS: list[dict[str, Any]] = [
         "name": "repo_summary",
         "description": "Summarize repository structure, entry points, tests, and runtime shape.",
         "intent": "Use when the user asks for a repo overview, project summary, architecture summary, or file structure explanation.",
-        "tags": ["repo", "summary", "structure", "architecture", "overview", "项目", "总结", "结构"],
+        "tags": ["repo", "summary", "summarize", "structure", "architecture", "overview", "项目", "总结", "结构"],
         "tools": [
             "list_files",
             "read_file",
@@ -85,6 +85,36 @@ BUILTIN_SKILLS: list[dict[str, Any]] = [
             "帮我写 README",
             "generate documentation suggestions",
             "补充项目使用说明",
+            "fix the documentation",
+        ],
+    },
+    {
+        "name": "file_list",
+        "description": "List files under a workspace path with the read-only file tool.",
+        "intent": "Use for simple file listings, recursive listings, or listing files under a workspace-relative path.",
+        "tags": ["list", "files", "recursive", "directory", "目录", "文件列表"],
+        "tools": ["list_files"],
+        "permission": "read_only",
+        "boundary": "List non-sensitive files inside the workspace without executing shell commands.",
+        "examples": [
+            "list files",
+            "list files recursively",
+            "list files under src/",
+        ],
+    },
+    {
+        "name": "file_read",
+        "description": "Read a requested workspace-relative text file with read-only tools.",
+        "intent": "Use when the user asks to read, show, view, or cat a named workspace-relative file.",
+        "tags": ["read", "show", "view", "cat", "file", "读取", "查看文件"],
+        "tools": ["list_files", "read_file"],
+        "permission": "read_only",
+        "boundary": "List and read non-sensitive files inside the workspace without executing shell commands.",
+        "examples": [
+            "read example.py",
+            "read a file and then list all files",
+            "show docs/guide.md",
+            "cat README.md",
         ],
     },
     {
@@ -137,6 +167,17 @@ full review checklist is needed.
 Inspect the real project structure and implementation before proposing
 documentation. Do not claim features that are absent. Use
 `assets/readme-outline.md` when a README outline is requested.
+""",
+    "file_list": """# List Workspace Files
+
+Use `list_files` once for the requested workspace-relative path. Report the
+observed file names directly. Do not use a shell command for file inspection.
+""",
+    "file_read": """# Read Workspace File
+
+Use `list_files` to verify the requested workspace-relative path, then use
+`read_file` for that exact file. Report the observed file content directly. Do
+not use a shell command for file inspection.
 """,
     "safe_shell": """# Safe Shell
 

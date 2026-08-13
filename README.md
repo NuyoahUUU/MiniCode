@@ -11,9 +11,11 @@ task -> compact Skill discovery -> active Skill expansion -> memory retrieval
 ```
 
 MiniCode keeps deterministic `RuleBasedLLM` as its offline default and pytest-demo
-planner. A workspace can optionally enable the real Kimi Code OpenAI-compatible API;
-provider failures can fall back to `RuleBasedLLM` without bypassing Runtime security,
-tool review, quality gates, or trace recording.
+planner. A workspace can optionally enable Kimi Code or an explicitly configured
+OpenAI-compatible Claude endpoint. Provider failures can fall back to
+`RuleBasedLLM` without bypassing Runtime security, tool review, quality gates,
+or trace recording. Claude currently supports complete non-streaming responses
+and one ToolCall per Query Loop step; it does not implement SSE.
 
 ## Core Capabilities
 
@@ -464,12 +466,14 @@ workspace-modified legacy files remain authoritative and are not overwritten.
 If a managed legacy file and a same-name package coexist, migration refuses to
 rewrite the package and keeps the legacy file; package-entry symlinks fail closed.
 
-MiniCode auto-creates five built-in skills on first use:
+MiniCode auto-creates seven built-in skills on first use:
 
 - `repo_summary`: summarize project structure
 - `fix_pytest`: analyze and repair pytest failures
 - `code_review`: review current git diff
 - `write_doc`: suggest README/documentation content
+- `file_list`: list workspace files through the read-only `list_files` Tool
+- `file_read`: locate and read a named workspace file through read-only Tools
 - `safe_shell`: execute security-checked commands
 
 `SKILL.md` frontmatter contains standard discovery fields such as `name`,
@@ -488,10 +492,10 @@ name, scenario, permission
 ```
 
 `scenario` is derived from the existing `intent` field, so old project Skill
-files remain compatible. When Kimi is configured, a private non-streaming
-control-plane request receives only the task and this compact catalog. It does
-not receive Runtime Tool schemas, Memory, workspace observations, Skill tools,
-boundaries, tags, or examples.
+files remain compatible. When an external provider is configured, a private
+non-streaming control-plane request receives only the task and this compact
+catalog. It does not receive Runtime Tool schemas, Memory, workspace
+observations, Skill tools, boundaries, tags, or examples.
 
 Selection has three distinct outcomes:
 
@@ -966,17 +970,21 @@ make clean
 ## Project Boundary
 
 MiniCode is a runnable Coding Agent Runtime prototype, not a production coding assistant.
-It supports one optional Kimi Code provider but intentionally avoids broad provider
-coverage, remote execution, complex patch planning, vector databases, and broad
-autonomous editing. The goal is to demonstrate agent-runtime architecture clearly:
-loop design, tool calling, skill routing, traceability, memory, context compression,
-safety checks, provider fallback, and a small pytest repair demo.
+It supports optional Kimi Code and bounded OpenAI-compatible Claude providers,
+but intentionally avoids broad provider coverage, remote execution, complex
+patch planning, vector databases, and broad autonomous editing. The goal is to
+demonstrate agent-runtime architecture clearly: loop design, tool calling,
+skill routing, traceability, memory, context compression, safety checks,
+provider fallback, and a small pytest repair demo.
 
 ## Current Limitations
 
 - `RuleBasedLLM` is deterministic and demo-oriented.
-- Kimi Code supports SSE streaming in interactive mode; OpenAI, Claude, and
-  Ollama adapters remain placeholders.
+- Kimi Code supports SSE streaming in interactive mode. Claude supports
+  non-streaming text and one ToolCall per step; when interactive code supplies
+  a text callback, the completed public answer is emitted once after the
+  non-streaming response is parsed. Claude SSE/token streaming is not
+  implemented. OpenAI and Ollama adapters remain placeholders.
 - Model-first Skill discovery adds one private non-streaming Kimi request before
   the public Query Loop. Explicit no-match is not treated as a provider failure;
   offline or unavailable selection uses the deterministic lexical router.

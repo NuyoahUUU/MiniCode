@@ -23,6 +23,7 @@ class SkillRouter:
         task: str,
         skills: list[SkillDefinition] | None = None,
     ) -> SkillRouteResult:
+        task = _routing_task(task)
         skills = self.registry.list_metadata() if skills is None else skills
         skills = [skill for skill in skills if not skill.disable_model_invocation]
         recalled = self._recall(task, skills)
@@ -139,6 +140,13 @@ def _contains(text: str, term: str) -> bool:
     return normalized in _tokens(text)
 
 
+def _routing_task(task: str) -> str:
+    prefix = "Original task:"
+    if not task.startswith(prefix):
+        return task
+    return task[len(prefix) :].splitlines()[0].strip()
+
+
 def _tokens(text: str) -> set[str]:
     return {token.lower() for token in TOKEN_RE.findall(text)}
 
@@ -158,4 +166,4 @@ def _has_overlap(task_text: str, task_tokens: set[str], example: str) -> bool:
         return True
     if re.search(r"[\u4e00-\u9fff]", example_text):
         return any(fragment and fragment in task_text for fragment in re.split(r"\s+", example_text))
-    return _overlap_count(task_tokens, _tokens(example)) > 0
+    return _overlap_count(task_tokens, _tokens(example)) >= 2
