@@ -74,7 +74,7 @@ class LLMSettings(BaseModel):
             )
         if not self.enabled:
             return
-        if self.provider not in {"kimi", "kimi_code", "moonshot"}:
+        if self.provider not in {"kimi", "kimi_code", "moonshot", "claude", "anthropic"}:
             raise LLMConfigurationError(
                 f"Unsupported enabled LLM provider: {self.provider}"
             )

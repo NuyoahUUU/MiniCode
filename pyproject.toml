@@ -30,3 +30,15 @@ minicode = ["prompts/*.md"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "live_provider: requires explicit opt-in and external provider configuration",
+    "real_claude_api: legacy alias for live Claude provider coverage",
+    "agent_claude_integration: Claude Agent integration coverage",
+    "e2e_claude: Claude end-to-end coverage",
+    "real_llm_evaluation: live-provider evaluation coverage",
+    "real_llm: legacy alias for live-provider evaluation coverage",
+    "real_llm_simulation: deterministic provider cost and latency simulation",
+    "stress: resource-intensive deterministic stress coverage",
+    "advanced_evaluation: extended deterministic evaluation coverage",
+    "e2e: end-to-end task completion coverage",
+]

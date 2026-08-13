@@ -82,6 +82,27 @@ def test_process_environment_overrides_workspace_env(tmp_path):
     assert settings.api_key.get_secret_value() == "sk-environment-key"
 
 
+def test_llm_settings_load_claude_from_existing_environment_contract(tmp_path):
+    _, settings_type = _config_api()
+
+    settings = settings_type.load(
+        tmp_path,
+        environ={
+            "MINICODE_LLM_ENABLED": "true",
+            "MINICODE_LLM_PROVIDER": "claude",
+            "MINICODE_LLM_API_KEY": "test-key",
+            "MINICODE_LLM_BASE_URL": "https://provider.invalid/v1",
+            "MINICODE_LLM_MODEL": "claude-test-model",
+            "MINICODE_LLM_FALLBACK": "none",
+        },
+    )
+
+    assert settings.provider == "claude"
+    assert settings.base_url == "https://provider.invalid/v1"
+    assert settings.model == "claude-test-model"
+    assert settings.api_key.get_secret_value() == "test-key"
+
+
 def test_enabled_kimi_requires_api_key(tmp_path):
     error_type, settings_type = _config_api()
 

@@ -54,6 +54,26 @@ def test_factory_wraps_enabled_kimi_with_rule_based_fallback():
     assert llm.model_name == "kimi-for-coding"
 
 
+def test_factory_creates_claude_adapter_without_fallback():
+    from minicode.llm.claude import ClaudeAdapter
+
+    _, _, _, settings_type, create_llm = _factory_api()
+    settings = settings_type(
+        enabled=True,
+        provider="claude",
+        api_key=SecretStr("test-key"),
+        base_url="https://provider.invalid/v1",
+        model="claude-test-model",
+        fallback="none",
+    )
+
+    llm = create_llm(settings)
+
+    assert isinstance(llm, ClaudeAdapter)
+    assert llm.provider_name == "claude"
+    assert llm.model_name == "claude-test-model"
+
+
 class _RaisingLLM(BaseLLM):
     provider_name = "primary"
     model_name = "primary-model"

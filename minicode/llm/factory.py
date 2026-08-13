@@ -17,6 +17,7 @@ from minicode.llm.kimi import (
     LLMAdapterError,
     LLMPartialStreamError,
 )
+from minicode.llm.claude import ClaudeAdapter
 
 
 @dataclass
@@ -154,6 +155,8 @@ def create_primary_llm(settings: LLMSettings) -> BaseLLM:
         return RuleBasedLLM()
     if settings.provider in {"kimi", "kimi_code", "moonshot"}:
         return KimiAdapter(settings)
+    if settings.provider in {"claude", "anthropic"}:
+        return ClaudeAdapter(settings)
     raise LLMConfigurationError(
         f"Unsupported enabled LLM provider: {settings.provider}"
     )
