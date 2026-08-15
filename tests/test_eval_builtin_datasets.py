@@ -139,7 +139,7 @@ def test_builtin_context_suite_has_stable_dataset_and_case_order():
     assert isinstance(loaded, LoadedEvalSuite)
     assert loaded.manifest.suite_id == "context"
     assert loaded.manifest.suite_digest == (
-        "555d9027ec6f815a89aeed192d9e6fe313a43e941cc90687afac82f5102f3ee3"
+        "0a6e8da6283cebb826995c2626a27aaffc45298c5df3fbe1dbbdfe8dd1527ee0"
     )
     assert [item.manifest.eval_kind for item in loaded.datasets] == [
         EvalDatasetKind.CONTEXT_COMPRESSION,
@@ -154,6 +154,8 @@ def test_builtin_context_suite_has_stable_dataset_and_case_order():
             "same-name-different-path",
             "multiple-artifact-references-with-noise",
             "budget-degraded-but-fail-closed",
+            "current-constraints-in-noisy-middle",
+            "latest-correction-rejects-stale-state",
         ],
         [
             "matching-artifact-read",
@@ -172,9 +174,9 @@ def test_builtin_context_suite_has_stable_dataset_and_case_order():
             "rehydration-failure-remains-fail-closed",
         ],
     ]
-    assert sum(len(item.cases) for item in loaded.datasets) == 18
+    assert sum(len(item.cases) for item in loaded.datasets) == 20
     assert [item.dataset_content_sha256 for item in loaded.datasets] == [
-        "69516020c058fca6ce588ace8a2242eb189bb66be11153355a7189823a52a185",
+        "b66840d49c7e3cb68953cc0346575dcb38723e0cf1b9b014b91f19a5bf0f50f3",
         "9dc81eaf6f3715ce67a9e9ccf2f4b4abce411a161d550e3780d1400eb920dea7",
         "4449e0d5e2f4601ab7f57161a7be619832bb01041259aba1a506e95d9913ca70",
     ]
@@ -291,7 +293,7 @@ def test_every_p1c3_case_has_explicit_machine_readable_classification():
         for dataset in suite.datasets
         for case in dataset.cases
     ]
-    assert len(cases) == 32
+    assert len(cases) == 34
     for case in cases:
         expected = [*base[case.case_kind]]
         if case.case_id in gap_ids:

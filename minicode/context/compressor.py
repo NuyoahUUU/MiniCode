@@ -20,6 +20,17 @@ KEY_LINE_RE = re.compile(
     r"class\s+|def\s+|import\s+|from\s+|todo|fixme)",
     re.IGNORECASE,
 )
+HIGH_PRIORITY_LINE_RE = re.compile(
+    r"(must\b|must not\b|do not\b|don't\b|never\b|only\b|current\b|latest\b|"
+    r"correction\b|constraint\b|goal\b|blocker\b|next action\b|required evidence\b|"
+    r"branch\s*=|commit\b|禁止|不得|不要|只能|必须|当前|最新|纠正|约束|目标|阻塞|下一步)",
+    re.IGNORECASE,
+)
+STALE_LINE_RE = re.compile(
+    r"(^|\b)(earlier|previous|obsolete|stale|superseded)(\b|:)|旧状态|此前|已废弃",
+    re.IGNORECASE,
+)
+SOURCE_REFERENCE_RE = re.compile(r"\bartifact_ref:\s*\S+", re.IGNORECASE)
 
 
 @dataclass
@@ -58,6 +69,10 @@ class ContextCompressor:
             artifact_id=artifact.id,
             summary=summary,
         )
+        raw_bytes = len(result.content.encode("utf-8"))
+        compressed_bytes = len(compressed.encode("utf-8"))
+        used_compression = compressed_bytes < raw_bytes
+        observation = compressed if used_compression else result.content
 
         data = dict(result.data)
         data.update(
@@ -65,18 +80,18 @@ class ContextCompressor:
                 "artifact_id": artifact.id,
                 "raw_chars": len(result.content),
                 "raw_lines": len(result.content.splitlines()),
-                "compressed": True,
+                "compressed": used_compression,
                 "raw_content_fingerprint": raw_content_fingerprint,
             }
         )
         return ToolResult(
             name=result.name,
             ok=result.ok,
-            content=compressed,
+            content=observation,
             data=data,
-            error=compressed if not result.ok else None,
+            error=observation if not result.ok else None,
             raw_output_artifact_id=artifact.id,
-            compressed_observation=compressed,
+            compressed_observation=observation,
         )
 
     def _summary(self, tool_call: ToolCall, result: ToolResult) -> str:
@@ -97,41 +112,93 @@ class ContextCompressor:
         artifact_id: str,
         summary: str,
     ) -> str:
-        lines = result.content.splitlines()
+        lines = self._deduplicate_lines(result.content.splitlines())
+        priority_lines = self._priority_lines(lines)
         key_lines = self._key_lines(lines)
-        head = "\n".join(lines[:20])
-        tail = "\n".join(lines[-20:]) if len(lines) > 20 else ""
+        head = lines[:8]
+        tail = lines[-8:] if len(lines) > 8 else []
         parts = [
             "[compressed observation]",
             f"tool: {result.name}",
             f"raw_output_artifact_id: {artifact_id}",
-            f"raw_chars: {len(result.content)}",
-            f"raw_lines: {len(lines)}",
-            f"summary: {summary}",
         ]
-        if key_lines:
-            parts.append("key_lines:")
-            parts.extend(f"- {line}" for line in key_lines)
-        if head:
-            parts.append("head:")
-            parts.append(head)
-        if tail and tail != head:
-            parts.append("tail:")
-            parts.append(tail)
+        selected = self._ordered_unique(priority_lines, key_lines)
+        if not selected:
+            selected = self._ordered_unique(head, tail)
+        if selected:
+            parts.append("retained_evidence:")
+            parts.extend(selected)
+        else:
+            parts.append(f"summary: {summary}")
         compressed = "\n".join(parts)
-        if len(compressed) > self.max_observation_chars:
-            compressed = compressed[: self.max_observation_chars - 20] + "\n... compressed ..."
-        return compressed
+        return self._truncate_utf8(compressed, self.max_observation_chars)
 
     @staticmethod
     def _key_lines(lines: list[str], limit: int = 20) -> list[str]:
         selected: list[str] = []
-        for index, line in enumerate(lines, start=1):
+        for line in lines:
             stripped = line.strip()
             if not stripped:
                 continue
             if KEY_LINE_RE.search(stripped):
-                selected.append(f"{index}: {stripped[:220]}")
+                selected.append(stripped[:220])
             if len(selected) >= limit:
                 break
         return selected
+
+    @staticmethod
+    def _deduplicate_lines(lines: list[str]) -> list[str]:
+        selected: list[str] = []
+        seen: set[str] = set()
+        for line in lines:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            identity = " ".join(stripped.casefold().split())
+            if identity in seen:
+                continue
+            seen.add(identity)
+            selected.append(stripped)
+        return selected
+
+    @staticmethod
+    def _priority_lines(lines: list[str], limit: int = 32) -> list[str]:
+        selected: list[str] = []
+        for line in reversed(lines):
+            if STALE_LINE_RE.search(line):
+                continue
+            if HIGH_PRIORITY_LINE_RE.search(line) or SOURCE_REFERENCE_RE.search(line):
+                selected.append(line[:500])
+            if len(selected) >= limit:
+                break
+        selected.reverse()
+        return selected
+
+    @staticmethod
+    def _ordered_unique(*groups: list[str]) -> list[str]:
+        selected: list[str] = []
+        seen: set[str] = set()
+        for group in groups:
+            for line in group:
+                if STALE_LINE_RE.search(line):
+                    continue
+                identity = " ".join(line.casefold().split())
+                if not identity or identity in seen:
+                    continue
+                seen.add(identity)
+                selected.append(line)
+        return selected
+
+    @staticmethod
+    def _truncate_utf8(value: str, max_bytes: int) -> str:
+        encoded = value.encode("utf-8")
+        if len(encoded) <= max_bytes:
+            return value
+        marker = "\n... compressed ..."
+        marker_bytes = marker.encode("utf-8")
+        if max_bytes <= len(marker_bytes):
+            return encoded[:max_bytes].decode("utf-8", errors="ignore")
+        body = encoded[: max_bytes - len(marker_bytes)].decode(
+            "utf-8", errors="ignore"
+        )
+        return body + marker

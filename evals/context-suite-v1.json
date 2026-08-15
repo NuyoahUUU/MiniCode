@@ -2,7 +2,7 @@
   "capability_contract_version": "minicode-capability-contract-v1",
   "datasets": [
     {
-      "dataset_digest": "69516020c058fca6ce588ace8a2242eb189bb66be11153355a7189823a52a185",
+      "dataset_digest": "b66840d49c7e3cb68953cc0346575dcb38723e0cf1b9b014b91f19a5bf0f50f3",
       "dataset_id": "context-compression",
       "dataset_version": "1.0.0",
       "manifest_path": "datasets/context-compression-v1/manifest.json"
@@ -23,7 +23,7 @@
   "manifest_kind": "SUITE",
   "runtime_contract_version": "minicode-runtime-contract-v1",
   "schema_version": 1,
-  "suite_digest": "555d9027ec6f815a89aeed192d9e6fe313a43e941cc90687afac82f5102f3ee3",
+  "suite_digest": "0a6e8da6283cebb826995c2626a27aaffc45298c5df3fbe1dbbdfe8dd1527ee0",
   "suite_id": "context",
   "suite_version": "1.0.0"
 }

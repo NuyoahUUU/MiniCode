@@ -58,19 +58,19 @@ def test_compression_metrics_use_utf8_bytes_and_exact_gold_hits():
     summary = _summary("context-compression-v1")
 
     assert isinstance(summary, ContextCompressionMetricSummaryV1)
-    assert summary.full_context_utf8_bytes.value == 711
-    assert summary.compressed_context_utf8_bytes.value == 1957
-    assert summary.compression_ratio.numerator == 1957
-    assert summary.compression_ratio.denominator == 711
-    assert summary.utf8_byte_reduction.baseline_bytes == 711
-    assert summary.utf8_byte_reduction.observed_bytes == 1957
-    assert summary.utf8_byte_reduction.reduction_bytes == -1246
-    assert summary.critical_fact_recall.numerator == 2
-    assert summary.critical_fact_recall.denominator == 6
-    assert summary.active_constraint_retention.numerator == 0
-    assert summary.active_constraint_retention.denominator == 3
-    assert summary.obsolete_constraint_rejection.numerator == 1
-    assert summary.obsolete_constraint_rejection.denominator == 1
+    assert summary.full_context_utf8_bytes.value == 3073
+    assert summary.compressed_context_utf8_bytes.value == 1239
+    assert summary.compression_ratio.numerator == 1239
+    assert summary.compression_ratio.denominator == 3073
+    assert summary.utf8_byte_reduction.baseline_bytes == 3073
+    assert summary.utf8_byte_reduction.observed_bytes == 1239
+    assert summary.utf8_byte_reduction.reduction_bytes == 1834
+    assert summary.critical_fact_recall.numerator == 4
+    assert summary.critical_fact_recall.denominator == 8
+    assert summary.active_constraint_retention.numerator == 3
+    assert summary.active_constraint_retention.denominator == 6
+    assert summary.obsolete_constraint_rejection.numerator == 2
+    assert summary.obsolete_constraint_rejection.denominator == 2
     assert summary.source_reference_completeness.numerator == 3
     assert summary.source_reference_completeness.denominator == 4
 
@@ -182,8 +182,8 @@ def test_parity_excludes_full_context_failure_from_denominator_but_counts_it():
     assert summary.counterfactual_rehydrated_fact_recall.numerator == 3
     assert summary.counterfactual_rehydrated_fact_recall.denominator == 3
     assert summary.harness_context_size_reduction.baseline_bytes == 198
-    assert summary.harness_context_size_reduction.observed_bytes == 854
-    assert summary.harness_context_size_reduction.reduction_bytes == -656
+    assert summary.harness_context_size_reduction.observed_bytes == 194
+    assert summary.harness_context_size_reduction.reduction_bytes == 4
 
     for descriptor in summary.metric_descriptors:
         assert descriptor.capability_class in {

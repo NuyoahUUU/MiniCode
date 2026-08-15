@@ -20,30 +20,29 @@ def _dataset(name: str):
     return load_eval_dataset(ROOT / "evals" / "datasets" / name / "manifest.json")
 
 
-def test_context_quality_baseline_preserves_the_reproduced_red_assessment():
+def test_context_quality_assessment_tracks_the_remediated_benchmark():
     dataset = _dataset("context-compression-v1")
     baseline = assess_context_quality(dataset, EvalRunner().run_suite(dataset))
 
-    assert baseline.input_utf8_bytes == 711
-    assert baseline.output_utf8_bytes == 1957
+    assert baseline.input_utf8_bytes == 3073
+    assert baseline.output_utf8_bytes == 1239
     assert baseline.expansion_failures.model_dump() == {
-        "numerator": 5,
-        "denominator": 6,
+        "numerator": 0,
+        "denominator": 8,
     }
     assert baseline.critical_fact_recall.model_dump() == {
-        "numerator": 2,
-        "denominator": 6,
+        "numerator": 4,
+        "denominator": 8,
     }
     assert baseline.active_constraint_retention.model_dump() == {
-        "numerator": 0,
-        "denominator": 3,
+        "numerator": 3,
+        "denominator": 6,
     }
     assert baseline.current_state_retention.model_dump() == {
-        "numerator": 0,
-        "denominator": 3,
+        "numerator": 2,
+        "denominator": 5,
     }
     assert baseline.failure_codes == (
-        ContextQualityFailureCode.EXPANSION,
         ContextQualityFailureCode.REQUIRED_FACT_LOSS,
         ContextQualityFailureCode.CONSTRAINT_LOSS,
         ContextQualityFailureCode.STATE_LOSS,

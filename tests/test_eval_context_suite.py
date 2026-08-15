@@ -446,12 +446,12 @@ def test_full_context_failure_boundary_is_preserved_in_harness_evidence():
 @pytest.mark.parametrize(
     ("dataset_name", "expected_count"),
     (
-        ("context-compression-v1", 6),
+        ("context-compression-v1", 8),
         ("artifact-rehydration-v1", 8),
         ("context-completion-parity-v1", 4),
     ),
 )
-def test_all_eighteen_context_cases_have_stable_execution_semantics(
+def test_all_context_cases_have_stable_execution_semantics(
     dataset_name,
     expected_count,
 ):

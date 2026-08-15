@@ -88,7 +88,7 @@ class MemoryQualityBaseline(_QualityModel):
 
 
 _CURRENT_STATE_TAGS = frozenset(
-    {"supersession-observation", "path-identity", "fail-closed"}
+    {"supersession-observation", "path-identity", "fail-closed", "current-state"}
 )
 
 
