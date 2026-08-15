@@ -38,7 +38,7 @@ class MemoryExpirationPolicy(StrEnum):
 class MemoryCandidate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    memory_type: MemoryType
+    memory_type: MemoryType | str = Field(union_mode="left_to_right")
     title: str
     content: str
     tags: list[str] = Field(default_factory=list)

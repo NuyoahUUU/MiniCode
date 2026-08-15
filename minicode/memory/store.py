@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 import hashlib
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,27 @@ def _now() -> str:
 
 
 PROMOTION_OBSERVATION_THRESHOLD = 2
+_NEVER_PROMOTE_TYPES = frozenset(
+    {
+        MemoryType.TRANSIENT_TASK_STATE,
+        MemoryType.TOOL_TRACE,
+        MemoryType.EPHEMERAL_RESULT,
+    }
+)
+_NEVER_PROMOTE_STATUSES = frozenset(
+    {
+        MemoryStatus.EXPIRED,
+        MemoryStatus.REJECTED,
+        MemoryStatus.FORGOTTEN,
+        MemoryStatus.SUPERSEDED,
+    }
+)
+_SENSITIVE_MEMORY_RE = re.compile(
+    r"\b(api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|password|passwd|"
+    r"credential|credentials|secret|client[-_ ]?secret|authorization|cookie|"
+    r"private[-_ ]?key)\b|\bsk-[a-z0-9_-]{8,}\b",
+    re.IGNORECASE,
+)
 
 
 class MemoryPromotionPolicy:
@@ -35,6 +57,8 @@ class MemoryPromotionPolicy:
 
     @classmethod
     def should_promote(cls, candidate: MemoryCandidate, observation_count: int) -> bool:
+        if not cls.allows_promotion(candidate):
+            return False
         if candidate.status is MemoryStatus.APPROVED:
             return True
         if observation_count >= cls.observation_threshold:
@@ -45,6 +69,35 @@ class MemoryPromotionPolicy:
             and "Verification commands: none observed" not in candidate.content
             and "Verification commands:" in candidate.content
         )
+
+    @classmethod
+    def allows_promotion(cls, candidate: MemoryCandidate) -> bool:
+        if candidate.memory_type in _NEVER_PROMOTE_TYPES:
+            return False
+        if candidate.status in _NEVER_PROMOTE_STATUSES:
+            return False
+        payload = "\n".join((candidate.title, candidate.content, *candidate.tags))
+        redaction = Redactor().redact_text(payload)
+        return (
+            redaction.redaction_count == 0
+            and "[REDACTED:" not in payload
+            and _SENSITIVE_MEMORY_RE.search(payload) is None
+        )
+
+    @classmethod
+    def status_for(
+        cls,
+        candidate: MemoryCandidate,
+        observation_count: int,
+    ) -> MemoryStatus:
+        if (
+            candidate.expiration_policy is MemoryExpirationPolicy.EPHEMERAL
+            or not cls.allows_promotion(candidate)
+        ):
+            return MemoryStatus.REJECTED
+        if cls.should_promote(candidate, observation_count):
+            return MemoryStatus.ACTIVE
+        return MemoryStatus.CANDIDATE
 
 
 class SQLiteStore:
@@ -394,9 +447,14 @@ class MemoryStore:
         self.sqlite_store.initialize()
 
     def add_memory(self, candidate: MemoryCandidate) -> MemoryRecord:
+        candidate = candidate.model_copy(update={"status": MemoryStatus.APPROVED})
+        status = MemoryPromotionPolicy.status_for(
+            candidate,
+            candidate.observation_count,
+        )
         return self._write_record(
-            candidate.model_copy(update={"status": MemoryStatus.APPROVED}),
-            active=True,
+            candidate.model_copy(update={"status": status}),
+            active=status is MemoryStatus.ACTIVE,
         )
 
     def observe_candidate(self, candidate: MemoryCandidate) -> MemoryRecord:
@@ -428,14 +486,7 @@ class MemoryStore:
                 return _memory_from_row(dict(tombstone))
             if row is not None:
                 next_count = int(row["observation_count"]) + 1
-                promote = (
-                    MemoryPromotionPolicy.should_promote(candidate, next_count)
-                    and candidate.expiration_policy
-                    is not MemoryExpirationPolicy.EPHEMERAL
-                )
-                status = MemoryStatus.ACTIVE if promote else MemoryStatus.CANDIDATE
-                if candidate.status is MemoryStatus.APPROVED:
-                    status = MemoryStatus.ACTIVE
+                status = MemoryPromotionPolicy.status_for(candidate, next_count)
                 conn.execute(
                     """
                     UPDATE memories
@@ -460,14 +511,10 @@ class MemoryStore:
                     self._supersede_conflicts(conn, candidate, str(row["id"]))
                 return _memory_from_row(dict(updated))
 
-        if candidate.expiration_policy is MemoryExpirationPolicy.EPHEMERAL:
-            status = MemoryStatus.REJECTED
-        elif MemoryPromotionPolicy.should_promote(
-            candidate, candidate.observation_count
-        ):
-            status = MemoryStatus.ACTIVE
-        else:
-            status = MemoryStatus.CANDIDATE
+        status = MemoryPromotionPolicy.status_for(
+            candidate,
+            candidate.observation_count,
+        )
         return self._write_record(candidate.model_copy(update={"status": status}), active=False)
 
     def forget(self, *, semantic_key: str, scope: str = "global") -> MemoryRecord:
@@ -583,6 +630,12 @@ class MemoryStore:
     def _write_record(self, candidate: MemoryCandidate, *, active: bool) -> MemoryRecord:
         memory_id = f"mem_{uuid.uuid4().hex[:16]}"
         created_at = _now()
+        requested_active = active or candidate.status is MemoryStatus.ACTIVE
+        guarded_status = (
+            MemoryStatus.REJECTED
+            if requested_active and not MemoryPromotionPolicy.allows_promotion(candidate)
+            else candidate.status
+        )
         candidate = candidate.model_copy(
             update={
                 "semantic_key": self._semantic_key(candidate),
@@ -590,9 +643,7 @@ class MemoryStore:
                     MemoryStatus.EXPIRED
                     if candidate.expires_at
                     and _is_expired(candidate.expires_at, datetime.now(timezone.utc))
-                    else MemoryStatus.ACTIVE
-                    if active and candidate.status is not MemoryStatus.FORGOTTEN
-                    else candidate.status
+                    else guarded_status
                 ),
             }
         )
@@ -630,7 +681,7 @@ class MemoryStore:
                 """,
                 (
                     record.id,
-                    record.memory_type.value,
+                    _memory_type_value(record.memory_type),
                     record.title,
                     record.content,
                     json.dumps(record.tags, ensure_ascii=True),
@@ -666,7 +717,7 @@ class MemoryStore:
         normalized = " ".join(candidate.content.casefold().split())
         value = "|".join(
             (
-                str(candidate.memory_type.value),
+                _memory_type_value(candidate.memory_type),
                 candidate.scope,
                 candidate.semantic_key,
                 normalized,
@@ -678,14 +729,17 @@ class MemoryStore:
     def _supersede_conflicts(conn, candidate, keep_id: str) -> None:
         semantic_key = candidate.semantic_key
         scope = candidate.scope
+        memory_type = _memory_type_value(candidate.memory_type)
         conn.execute(
             """
             UPDATE memories SET status = ?, updated_at = ?
-            WHERE semantic_key = ? AND scope = ? AND status = ? AND id != ?
+            WHERE memory_type = ? AND semantic_key = ? AND scope = ?
+                  AND status = ? AND id != ?
             """,
             (
                 MemoryStatus.SUPERSEDED.value,
                 _now(),
+                memory_type,
                 semantic_key,
                 scope,
                 MemoryStatus.ACTIVE.value,
@@ -716,6 +770,34 @@ def _memory_from_row(row: dict[str, Any]) -> MemoryRecord:
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
     )
+
+
+def _memory_type_value(memory_type: MemoryType | str) -> str:
+    if isinstance(memory_type, MemoryType):
+        return memory_type.value
+    return str(memory_type)
+
+
+def memory_semantic_key(
+    *,
+    memory_type: MemoryType | str,
+    scope: str,
+    subject: str,
+) -> str:
+    components = (
+        _memory_type_value(memory_type),
+        scope,
+        subject,
+    )
+    normalized = tuple(_normalized_semantic_component(item) for item in components)
+    if any(not item for item in normalized):
+        raise ValueError("Memory semantic identity components must not be empty.")
+    return ":".join(normalized)
+
+
+def _normalized_semantic_component(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    return re.sub(r"[\W_]+", "-", normalized, flags=re.UNICODE).strip("- ")
 
 
 def _is_expired(value: str, now: datetime) -> bool:

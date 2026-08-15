@@ -31,8 +31,8 @@ from minicode.eval.p1c3_fixtures import (
     MemoryRetrievalScenario,
 )
 from minicode.memory.extractor import MemoryExtractor
-from minicode.memory.models import MemoryCandidate, MemoryExpirationPolicy
-from minicode.memory.store import MemoryStore, SQLiteStore
+from minicode.memory.models import MemoryCandidate, MemoryExpirationPolicy, MemoryType
+from minicode.memory.store import MemoryStore, SQLiteStore, memory_semantic_key
 from minicode.llm.base import BaseLLM
 
 if TYPE_CHECKING:
@@ -225,11 +225,6 @@ class MemoryRetrievalAdapter:
         store = MemoryStore(SQLiteStore(request.materialized.workspace))
         runtime_to_logical: dict[str, str] = {}
         for item in fixture.records:
-            conflict_key = (
-                "eval:conflicting-memory"
-                if request.case_id == "conflicting-memory-observation"
-                else ""
-            )
             record = store.add_memory(
                 MemoryCandidate(
                     memory_type="procedural",
@@ -238,7 +233,11 @@ class MemoryRetrievalAdapter:
                     tags=[item.source_skill],
                     source_trace_id=f"fixture-{item.logical_id}",
                     confidence=0.8,
-                    semantic_key=conflict_key,
+                    semantic_key=memory_semantic_key(
+                        memory_type=MemoryType.PROCEDURAL,
+                        scope="global",
+                        subject=item.source_skill,
+                    ),
                     expiration_policy=(
                         MemoryExpirationPolicy.TIME_SCOPED
                         if item.dataset_expired
