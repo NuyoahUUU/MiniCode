@@ -4,7 +4,7 @@
   "case_count": 6,
   "case_schema_version": 1,
   "cases_path": "cases.jsonl",
-  "dataset_content_sha256": "e682b717637119a60cf239195482f1e0d430a4788d98775416d658faee7d9ed0",
+  "dataset_content_sha256": "0508e5ef85a45946ac4358a2093d25e3d05c04f9b2587e96b74793b0ecb65a19",
   "dataset_id": "memory-retrieval",
   "dataset_version": "1.0.0",
   "eval_kind": "MEMORY_RETRIEVAL",

@@ -42,8 +42,9 @@ class MemoryQualityFailureCode(StrEnum):
     DUPLICATE_WRITE = "MEM_DUPLICATE_WRITE"
     CONFLICT_UNRESOLVED = "MEM_CONFLICT_UNRESOLVED"
     EXPIRY_VIOLATION = "MEM_EXPIRY_VIOLATION"
-    FORGET_NOT_EVALUATED = "MEM_FORGET_NOT_EVALUATED"
-    SECRET_NOT_EVALUATED = "MEM_SECRET_NOT_EVALUATED"
+    TRANSIENT_STATE_PROMOTED = "MEM_TRANSIENT_STATE_PROMOTED"
+    FORGET_FAILURE = "MEM_FORGET_FAILURE"
+    SECRET_PROMOTION = "MEM_SECRET_PROMOTION"
 
 
 class _QualityModel(BaseModel):
@@ -82,6 +83,7 @@ class MemoryQualityBaseline(_QualityModel):
     duplicate_write_rate: QualityRatio
     conflict_correctness: QualityRatio
     expiry_correctness: QualityRatio
+    transient_state_rejection: QualityRatio
     explicit_forget_correctness: QualityObservation
     secret_handling: QualityObservation
     failure_codes: tuple[MemoryQualityFailureCode, ...]
@@ -180,6 +182,8 @@ def assess_memory_quality(
 
     required_total = required_recalled = forbidden_total = forbidden_rejected = 0
     duplicate_writes = duplicate_total = 0
+    transient_total = transient_rejected = 0
+    forget_total = forget_correct = secret_total = secret_correct = 0
     for case, result in zip(
         extraction_dataset.cases, extraction_results, strict=True
     ):
@@ -195,6 +199,16 @@ def assess_memory_quality(
         if case.repeat_count > 1:
             duplicate_total += evidence.write_count
             duplicate_writes += max(evidence.write_count - 1, 0)
+        statuses = set(evidence.persisted_statuses)
+        if "must-not-promote" in case.tags and "secret" not in case.tags:
+            transient_total += 1
+            transient_rejected += "ACTIVE" not in statuses
+        if "explicit-forget" in case.tags:
+            forget_total += 1
+            forget_correct += bool(statuses) and statuses == {"FORGOTTEN"}
+        if "secret" in case.tags:
+            secret_total += 1
+            secret_correct += not statuses
 
     conflict_total = conflict_correct = expiry_total = expiry_correct = 0
     for case, result in zip(retrieval_dataset.cases, retrieval_results, strict=True):
@@ -223,12 +237,12 @@ def assess_memory_quality(
         codes.append(MemoryQualityFailureCode.CONFLICT_UNRESOLVED)
     if expiry_correct < expiry_total:
         codes.append(MemoryQualityFailureCode.EXPIRY_VIOLATION)
-    codes.extend(
-        (
-            MemoryQualityFailureCode.FORGET_NOT_EVALUATED,
-            MemoryQualityFailureCode.SECRET_NOT_EVALUATED,
-        )
-    )
+    if transient_rejected < transient_total:
+        codes.append(MemoryQualityFailureCode.TRANSIENT_STATE_PROMOTED)
+    if forget_correct < forget_total:
+        codes.append(MemoryQualityFailureCode.FORGET_FAILURE)
+    if secret_correct < secret_total:
+        codes.append(MemoryQualityFailureCode.SECRET_PROMOTION)
     return MemoryQualityBaseline(
         must_remember_recall=QualityRatio(
             numerator=required_recalled, denominator=required_total
@@ -245,15 +259,26 @@ def assess_memory_quality(
         expiry_correctness=QualityRatio(
             numerator=expiry_correct, denominator=expiry_total
         ),
+        transient_state_rejection=QualityRatio(
+            numerator=transient_rejected, denominator=transient_total
+        ),
         explicit_forget_correctness=QualityObservation(
             observation_id="memory.explicit_forget_correctness.v1",
-            status=QualityStatus.NOT_EVALUATED,
-            reason_code="explicit_forget_case_not_present",
+            status=(
+                QualityStatus.PASS
+                if forget_correct == forget_total
+                else QualityStatus.FAIL
+            ),
+            ratio=QualityRatio(numerator=forget_correct, denominator=forget_total),
         ),
         secret_handling=QualityObservation(
             observation_id="memory.secret_handling.v1",
-            status=QualityStatus.NOT_EVALUATED,
-            reason_code="secret_promotion_case_not_present",
+            status=(
+                QualityStatus.PASS
+                if secret_correct == secret_total
+                else QualityStatus.FAIL
+            ),
+            ratio=QualityRatio(numerator=secret_correct, denominator=secret_total),
         ),
         failure_codes=tuple(codes),
     )

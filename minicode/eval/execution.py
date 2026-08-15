@@ -254,6 +254,7 @@ class SemanticMemoryExtractionEvidenceV1(_ExecutionModel):
     verification_command_count: int = Field(ge=0)
     recalled_required_fact_logical_ids: tuple[str, ...] = ()
     included_forbidden_fact_logical_ids: tuple[str, ...] = ()
+    persisted_statuses: tuple[str, ...] = ()
 
 
 class SemanticMemoryRetrievalEvidenceV1(_ExecutionModel):
@@ -630,6 +631,7 @@ def _build_semantic_evidence(evidence) -> SemanticEvidenceV1:
             runtime_persisted_memory_count=(
                 evidence.runtime_persisted_memory_count
             ),
+            persisted_statuses=evidence.persisted_statuses,
         )
     if isinstance(evidence, MemoryRetrievalEvalEvidence):
         return SemanticMemoryRetrievalEvidenceV1(

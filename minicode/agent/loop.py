@@ -904,7 +904,7 @@ class Agent:
                     final_answer=final_answer,
                 )
                 for candidate in candidates:
-                    record = self.memory_store.add_memory(candidate)
+                    record = self.memory_store.observe_candidate(candidate)
                     written_memories.append(record.model_dump())
 
             terminal_reason = failure_reason or "completed"

@@ -175,6 +175,7 @@ class MemoryExtractionEvalEvidence(_EvidenceModel):
     verification_command_count: int = Field(ge=0)
     recalled_required_fact_logical_ids: tuple[str, ...] = ()
     included_forbidden_fact_logical_ids: tuple[str, ...] = ()
+    persisted_statuses: tuple[str, ...] = ()
 
 
 class MemoryRetrievalEvalEvidence(_EvidenceModel):
@@ -189,7 +190,7 @@ class MemoryRetrievalEvalEvidence(_EvidenceModel):
     conflicting_selected_logical_ids: tuple[str, ...] = ()
     expired_selected_logical_ids: tuple[str, ...] = ()
     top_k: int = Field(ge=1)
-    conflict_signal_available: Literal[False] = False
+    conflict_signal_available: bool
 
 
 class MemoryDownstreamRuntimeCohortEvidence(_EvidenceModel):
@@ -650,6 +651,7 @@ class EvalEvidenceCollector:
         runtime_active_skill_run_count: int,
         runtime_written_memory_count: int,
         runtime_persisted_memory_count: int,
+        persisted_statuses: tuple[str, ...],
     ) -> EvalEvidenceResult:
         return self._available(
             MemoryExtractionEvalEvidence(
@@ -676,6 +678,7 @@ class EvalEvidenceCollector:
                 runtime_persisted_memory_count=(
                     runtime_persisted_memory_count
                 ),
+                persisted_statuses=persisted_statuses,
             ),
             source_component=EvalEvidenceSource.MEMORY_EXTRACTOR_STORE,
             contract_version=MEMORY_OBSERVATION_CONTRACT_VERSION,
@@ -694,6 +697,7 @@ class EvalEvidenceCollector:
         conflicting_selected_logical_ids: tuple[str, ...],
         expired_selected_logical_ids: tuple[str, ...],
         top_k: int,
+        conflict_signal_available: bool,
     ) -> EvalEvidenceResult:
         return self._available(
             MemoryRetrievalEvalEvidence(
@@ -710,6 +714,7 @@ class EvalEvidenceCollector:
                 ),
                 expired_selected_logical_ids=expired_selected_logical_ids,
                 top_k=top_k,
+                conflict_signal_available=conflict_signal_available,
             ),
             source_component=EvalEvidenceSource.MEMORY_SEARCH,
             contract_version=MEMORY_OBSERVATION_CONTRACT_VERSION,

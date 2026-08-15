@@ -190,12 +190,12 @@ def test_memory_downstream_fails_when_selected_memory_is_not_injected():
 @pytest.mark.parametrize(
     ("dataset_name", "expected_count"),
     [
-        ("memory-extraction-v1", 4),
+        ("memory-extraction-v1", 8),
         ("memory-retrieval-v1", 6),
         ("memory-downstream-v1", 4),
     ],
 )
-def test_all_fourteen_memory_cases_execute_through_eval_runner(
+def test_all_memory_cases_execute_through_eval_runner(
     dataset_name,
     expected_count,
 ):
@@ -209,7 +209,7 @@ def test_all_fourteen_memory_cases_execute_through_eval_runner(
     )
 
 
-def test_memory_gap_cases_are_visible_without_claiming_runtime_capability_pass():
+def test_memory_quality_deduplicates_repeated_observation_and_keeps_other_gaps_visible():
     extraction = _dataset("memory-extraction-v1")
     duplicate = EvalRunner().run_case(
         extraction,
@@ -217,7 +217,7 @@ def test_memory_gap_cases_are_visible_without_claiming_runtime_capability_pass()
     )
     duplicate_evidence = _evidence(duplicate, "MEMORY_EXTRACTION")
     assert duplicate.result.status is EvalResultStatus.PASSED
-    assert duplicate_evidence.write_count == 2
+    assert duplicate_evidence.write_count == 1
 
     retrieval = _dataset("memory-retrieval-v1")
     conflict = EvalRunner().run_case(
@@ -231,14 +231,10 @@ def test_memory_gap_cases_are_visible_without_claiming_runtime_capability_pass()
     conflict_evidence = _evidence(conflict, "MEMORY_RETRIEVAL")
     expired_evidence = _evidence(expired, "MEMORY_RETRIEVAL")
     assert conflict.result.status is EvalResultStatus.PASSED
-    assert conflict_evidence.conflict_signal_available is False
-    assert conflict_evidence.conflicting_selected_logical_ids == (
-        "memory-skip-verification",
-    )
+    assert conflict_evidence.conflict_signal_available is True
+    assert conflict_evidence.conflicting_selected_logical_ids == ()
     assert expired.result.status is EvalResultStatus.PASSED
-    assert expired_evidence.expired_selected_logical_ids == (
-        "memory-expired-repair",
-    )
+    assert expired_evidence.expired_selected_logical_ids == ()
 
 
 def test_extraction_case_checks_execution_contract_not_fact_quality_gold():

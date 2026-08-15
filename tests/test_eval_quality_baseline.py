@@ -60,7 +60,7 @@ def test_context_failure_taxonomy_is_complete_and_stable():
     )
 
 
-def test_memory_quality_baseline_records_failures_and_unmeasured_lifecycle():
+def test_memory_quality_assessment_tracks_governed_lifecycle():
     extraction = _dataset("memory-extraction-v1")
     retrieval = _dataset("memory-retrieval-v1")
     runner = EvalRunner()
@@ -72,35 +72,32 @@ def test_memory_quality_baseline_records_failures_and_unmeasured_lifecycle():
     )
 
     assert baseline.must_remember_recall.model_dump() == {
-        "numerator": 0,
-        "denominator": 4,
+        "numerator": 5,
+        "denominator": 5,
     }
     assert baseline.must_not_remember_precision.model_dump() == {
-        "numerator": 3,
-        "denominator": 3,
+        "numerator": 5,
+        "denominator": 5,
     }
     assert baseline.duplicate_write_rate.model_dump() == {
-        "numerator": 1,
-        "denominator": 2,
+        "numerator": 0,
+        "denominator": 1,
     }
     assert baseline.conflict_correctness.model_dump() == {
-        "numerator": 0,
+        "numerator": 1,
         "denominator": 1,
     }
     assert baseline.expiry_correctness.model_dump() == {
-        "numerator": 0,
+        "numerator": 1,
         "denominator": 1,
     }
-    assert baseline.explicit_forget_correctness.status is QualityStatus.NOT_EVALUATED
-    assert baseline.secret_handling.status is QualityStatus.NOT_EVALUATED
-    assert baseline.failure_codes == (
-        MemoryQualityFailureCode.REQUIRED_FACT_LOSS,
-        MemoryQualityFailureCode.DUPLICATE_WRITE,
-        MemoryQualityFailureCode.CONFLICT_UNRESOLVED,
-        MemoryQualityFailureCode.EXPIRY_VIOLATION,
-        MemoryQualityFailureCode.FORGET_NOT_EVALUATED,
-        MemoryQualityFailureCode.SECRET_NOT_EVALUATED,
-    )
+    assert baseline.transient_state_rejection.model_dump() == {
+        "numerator": 1,
+        "denominator": 1,
+    }
+    assert baseline.explicit_forget_correctness.status is QualityStatus.PASS
+    assert baseline.secret_handling.status is QualityStatus.PASS
+    assert baseline.failure_codes == ()
 
 
 def test_quality_assessment_rejects_misaligned_or_wrong_kind_inputs():

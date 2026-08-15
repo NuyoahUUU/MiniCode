@@ -92,22 +92,20 @@ def _downstream_summary(dataset, *, fixture_materializer=None):
 def test_memory_extraction_metrics_use_integer_ratios_and_locked_descriptors():
     summary = _summary("memory-extraction-v1")
 
-    assert summary.required_fact_recall.numerator == 0
-    assert summary.required_fact_recall.denominator == 4
-    assert summary.provenance_completeness.numerator == 4
-    assert summary.provenance_completeness.denominator == 4
+    assert summary.required_fact_recall.numerator == 5
+    assert summary.required_fact_recall.denominator == 5
+    assert summary.provenance_completeness.numerator == 6
+    assert summary.provenance_completeness.denominator == 6
     assert summary.forbidden_fact_inclusion_rate.numerator == 0
-    assert summary.forbidden_fact_inclusion_rate.denominator == 3
+    assert summary.forbidden_fact_inclusion_rate.denominator == 5
     duplicate = _descriptor(
         summary,
         "memory_extraction.duplicate_memory_rate.v1",
     )
-    assert duplicate.capability_class is (
-        EvalMetricCapabilityClass.OBSERVATIONAL_GAP
-    )
+    assert duplicate.capability_class is EvalMetricCapabilityClass.CURRENT_RUNTIME_CAPABILITY
     assert duplicate.observation_origin is EvalObservationOrigin.RUNTIME_OBSERVED
     assert duplicate.affects_verdict is False
-    assert duplicate.default_gate_eligible is False
+    assert duplicate.default_gate_eligible is True
 
     required = _descriptor(
         summary,
@@ -121,23 +119,20 @@ def test_memory_extraction_metrics_use_integer_ratios_and_locked_descriptors():
     assert provenance.default_gate_eligible is True
 
 
-def test_memory_retrieval_gap_and_live_only_metrics_are_not_fabricated_passes():
+def test_memory_retrieval_governance_metrics_and_live_boundary_are_explicit():
     summary = _summary("memory-retrieval-v1")
 
     assert summary.recall_at_k.denominator > 0
-    assert summary.expired_memory_rejection_rate.numerator == 0
+    assert summary.expired_memory_rejection_rate.numerator == 1
     assert summary.expired_memory_rejection_rate.denominator == 1
-    assert isinstance(summary.conflict_detection_rate, UnavailableMetricValue)
-    assert summary.conflict_detection_rate.status is MetricStatus.SKIPPED
-    assert summary.conflict_detection_rate.reason_code == (
-        "future_capability_conflict_signal"
-    )
+    assert summary.conflict_detection_rate.numerator == 1
+    assert summary.conflict_detection_rate.denominator == 1
     conflict = _descriptor(
         summary,
         "memory_retrieval.conflict_detection_rate.v1",
     )
-    assert conflict.capability_class is EvalMetricCapabilityClass.OBSERVATIONAL_GAP
-    assert conflict.default_gate_eligible is False
+    assert conflict.capability_class is EvalMetricCapabilityClass.CURRENT_RUNTIME_CAPABILITY
+    assert conflict.default_gate_eligible is True
 
     assert isinstance(summary.live_provider_success_delta, UnavailableMetricValue)
     assert summary.live_provider_success_delta.reason_code == (

@@ -3,6 +3,8 @@ from __future__ import annotations
 import sqlite3
 import uuid
 from datetime import datetime, timezone
+import hashlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -10,9 +12,12 @@ import json
 import os
 
 from minicode.memory.models import (
+    MemoryExpirationPolicy,
     MemoryCandidate,
     MemoryRecord,
     MemorySearchResult,
+    MemoryStatus,
+    MemoryType,
 )
 from minicode.security.models import PermissionEvent
 from minicode.security.redaction import Redactor
@@ -20,6 +25,26 @@ from minicode.security.redaction import Redactor
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+PROMOTION_OBSERVATION_THRESHOLD = 2
+
+
+class MemoryPromotionPolicy:
+    observation_threshold = PROMOTION_OBSERVATION_THRESHOLD
+
+    @classmethod
+    def should_promote(cls, candidate: MemoryCandidate, observation_count: int) -> bool:
+        if candidate.status is MemoryStatus.APPROVED:
+            return True
+        if observation_count >= cls.observation_threshold:
+            return True
+        return (
+            candidate.memory_type is MemoryType.PROCEDURAL
+            and candidate.confidence >= 0.75
+            and "Verification commands: none observed" not in candidate.content
+            and "Verification commands:" in candidate.content
+        )
 
 
 class SQLiteStore:
@@ -70,7 +95,14 @@ class SQLiteStore:
                     source_trace_id TEXT NOT NULL,
                     confidence REAL NOT NULL,
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    semantic_key TEXT NOT NULL DEFAULT '',
+                    scope TEXT NOT NULL DEFAULT 'global',
+                    status TEXT NOT NULL DEFAULT 'ACTIVE',
+                    observation_count INTEGER NOT NULL DEFAULT 1,
+                    expiration_policy TEXT NOT NULL DEFAULT 'LONG_LIVED',
+                    expires_at TEXT,
+                    identity_key TEXT NOT NULL DEFAULT ''
                 )
                 """,
                 """
@@ -107,6 +139,22 @@ class SQLiteStore:
             )
             for statement in statements:
                 conn.execute(statement)
+            columns = {
+                str(row[1])
+                for row in conn.execute("PRAGMA table_info(memories)").fetchall()
+            }
+            migrations = {
+                "semantic_key": "ALTER TABLE memories ADD COLUMN semantic_key TEXT NOT NULL DEFAULT ''",
+                "scope": "ALTER TABLE memories ADD COLUMN scope TEXT NOT NULL DEFAULT 'global'",
+                "status": "ALTER TABLE memories ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE'",
+                "observation_count": "ALTER TABLE memories ADD COLUMN observation_count INTEGER NOT NULL DEFAULT 1",
+                "expiration_policy": "ALTER TABLE memories ADD COLUMN expiration_policy TEXT NOT NULL DEFAULT 'LONG_LIVED'",
+                "expires_at": "ALTER TABLE memories ADD COLUMN expires_at TEXT",
+                "identity_key": "ALTER TABLE memories ADD COLUMN identity_key TEXT NOT NULL DEFAULT ''",
+            }
+            for column, statement in migrations.items():
+                if column not in columns:
+                    conn.execute(statement)
         if os.name == "posix":
             try:
                 self.db_path.chmod(0o600)
@@ -346,44 +394,115 @@ class MemoryStore:
         self.sqlite_store.initialize()
 
     def add_memory(self, candidate: MemoryCandidate) -> MemoryRecord:
-        memory_id = f"mem_{uuid.uuid4().hex[:16]}"
-        created_at = _now()
-        sanitized = self.sqlite_store.redactor.redact_value(
-            candidate.model_dump(mode="json")
-        ).sanitized
-        record = MemoryRecord(
-            id=memory_id,
-            memory_type=candidate.memory_type,
-            title=sanitized["title"],
-            content=sanitized["content"],
-            tags=sanitized["tags"],
-            source_trace_id=candidate.source_trace_id,
-            confidence=candidate.confidence,
-            created_at=created_at,
-            updated_at=created_at,
+        return self._write_record(
+            candidate.model_copy(update={"status": MemoryStatus.APPROVED}),
+            active=True,
         )
-        with sqlite3.connect(self.sqlite_store.db_path) as conn:
-            conn.execute(
-                """
-                INSERT INTO memories (
-                    id, memory_type, title, content, tags, source_trace_id,
-                    confidence, created_at, updated_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    record.id,
-                    record.memory_type,
-                    record.title,
-                    record.content,
-                    json.dumps(record.tags, ensure_ascii=True),
-                    record.source_trace_id,
-                    record.confidence,
-                    record.created_at,
-                    record.updated_at,
-                ),
+
+    def observe_candidate(self, candidate: MemoryCandidate) -> MemoryRecord:
+        """Persist an observation and promote it only under the shared policy."""
+        if candidate.status is MemoryStatus.FORGOTTEN:
+            return self.forget(
+                semantic_key=self._semantic_key(candidate),
+                scope=candidate.scope,
             )
-        return record
+        candidate = candidate.model_copy(
+            update={"semantic_key": self._semantic_key(candidate)}
+        )
+        identity_key = self._identity_key(candidate)
+        with sqlite3.connect(self.sqlite_store.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM memories WHERE identity_key = ? ORDER BY updated_at DESC LIMIT 1",
+                (identity_key,),
+            ).fetchone()
+            tombstone = conn.execute(
+                """
+                SELECT * FROM memories
+                WHERE semantic_key = ? AND scope = ? AND status = ?
+                ORDER BY updated_at DESC LIMIT 1
+                """,
+                (candidate.semantic_key, candidate.scope, MemoryStatus.FORGOTTEN.value),
+            ).fetchone()
+            if tombstone is not None:
+                return _memory_from_row(dict(tombstone))
+            if row is not None:
+                next_count = int(row["observation_count"]) + 1
+                promote = (
+                    MemoryPromotionPolicy.should_promote(candidate, next_count)
+                    and candidate.expiration_policy
+                    is not MemoryExpirationPolicy.EPHEMERAL
+                )
+                status = MemoryStatus.ACTIVE if promote else MemoryStatus.CANDIDATE
+                if candidate.status is MemoryStatus.APPROVED:
+                    status = MemoryStatus.ACTIVE
+                conn.execute(
+                    """
+                    UPDATE memories
+                    SET observation_count = ?, status = ?, updated_at = ?,
+                        source_trace_id = ?, confidence = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        next_count,
+                        status.value,
+                        _now(),
+                        candidate.source_trace_id,
+                        candidate.confidence,
+                        row["id"],
+                    ),
+                )
+                updated = conn.execute(
+                    "SELECT * FROM memories WHERE id = ?", (row["id"],)
+                ).fetchone()
+                assert updated is not None
+                if status is MemoryStatus.ACTIVE:
+                    self._supersede_conflicts(conn, candidate, str(row["id"]))
+                return _memory_from_row(dict(updated))
+
+        if candidate.expiration_policy is MemoryExpirationPolicy.EPHEMERAL:
+            status = MemoryStatus.REJECTED
+        elif MemoryPromotionPolicy.should_promote(
+            candidate, candidate.observation_count
+        ):
+            status = MemoryStatus.ACTIVE
+        else:
+            status = MemoryStatus.CANDIDATE
+        return self._write_record(candidate.model_copy(update={"status": status}), active=False)
+
+    def forget(self, *, semantic_key: str, scope: str = "global") -> MemoryRecord:
+        with sqlite3.connect(self.sqlite_store.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM memories WHERE semantic_key = ? AND scope = ?",
+                (semantic_key, scope),
+            ).fetchall()
+            now = _now()
+            for row in rows:
+                conn.execute(
+                    "UPDATE memories SET status = ?, updated_at = ? WHERE id = ?",
+                    (MemoryStatus.FORGOTTEN.value, now, row["id"]),
+                )
+            if rows:
+                updated = conn.execute(
+                    "SELECT * FROM memories WHERE id = ?", (rows[-1]["id"],)
+                ).fetchone()
+                assert updated is not None
+                return _memory_from_row(dict(updated))
+        return self._write_record(
+            MemoryCandidate(
+                memory_type=MemoryType.USER_FACT,
+                title="forgotten memory",
+                content=f"Forgotten memory: {semantic_key}",
+                tags=["tombstone"],
+                source_trace_id="forget",
+                confidence=1.0,
+                semantic_key=semantic_key,
+                scope=scope,
+                status=MemoryStatus.FORGOTTEN,
+            ),
+            active=False,
+        )
 
     def search_memory(self, query: str, limit: int = 5) -> list[MemorySearchResult]:
         terms = _query_terms(query)
@@ -414,24 +533,154 @@ class MemoryStore:
         return results[:limit]
 
     def list_memory(self, limit: int = 50) -> list[MemoryRecord]:
+        return [
+            item
+            for item in self.list_records(include_inactive=False)
+            if item.status is MemoryStatus.ACTIVE
+        ][:limit]
+
+    def list_records(self, *, include_inactive: bool = True, limit: int = 1000) -> list[MemoryRecord]:
         with sqlite3.connect(self.sqlite_store.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 """
                 SELECT id, memory_type, title, content, tags, source_trace_id,
-                       confidence, created_at, updated_at
+                       confidence, created_at, updated_at, semantic_key, scope,
+                       status, observation_count, expiration_policy, expires_at,
+                       identity_key
                 FROM memories
                 ORDER BY updated_at DESC
                 LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
-        return [_memory_from_row(dict(row)) for row in rows]
+        records = [_memory_from_row(dict(row)) for row in rows]
+        now = datetime.now(timezone.utc)
+        normalized: list[MemoryRecord] = []
+        for item in records:
+            if item.expires_at and _is_expired(item.expires_at, now):
+                item = item.model_copy(update={"status": MemoryStatus.EXPIRED})
+            if include_inactive or item.status is MemoryStatus.ACTIVE:
+                normalized.append(item)
+        return normalized
 
     def delete_memory(self, memory_id: str) -> bool:
         with sqlite3.connect(self.sqlite_store.db_path) as conn:
             cursor = conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
         return cursor.rowcount > 0
+
+    def _write_record(self, candidate: MemoryCandidate, *, active: bool) -> MemoryRecord:
+        memory_id = f"mem_{uuid.uuid4().hex[:16]}"
+        created_at = _now()
+        candidate = candidate.model_copy(
+            update={
+                "semantic_key": self._semantic_key(candidate),
+                "status": (
+                    MemoryStatus.EXPIRED
+                    if candidate.expires_at
+                    and _is_expired(candidate.expires_at, datetime.now(timezone.utc))
+                    else MemoryStatus.ACTIVE
+                    if active and candidate.status is not MemoryStatus.FORGOTTEN
+                    else candidate.status
+                ),
+            }
+        )
+        sanitized = self.sqlite_store.redactor.redact_value(
+            candidate.model_dump(mode="json")
+        ).sanitized
+        identity_key = self._identity_key(candidate)
+        record = MemoryRecord(
+            id=memory_id,
+            identity_key=identity_key,
+            memory_type=candidate.memory_type,
+            title=sanitized["title"],
+            content=sanitized["content"],
+            tags=sanitized["tags"],
+            source_trace_id=candidate.source_trace_id,
+            confidence=candidate.confidence,
+            semantic_key=candidate.semantic_key,
+            scope=candidate.scope,
+            status=candidate.status,
+            observation_count=candidate.observation_count,
+            expiration_policy=candidate.expiration_policy,
+            expires_at=candidate.expires_at,
+            created_at=created_at,
+            updated_at=created_at,
+        )
+        with sqlite3.connect(self.sqlite_store.db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO memories (
+                    id, memory_type, title, content, tags, source_trace_id,
+                    confidence, created_at, updated_at, semantic_key, scope,
+                    status, observation_count, expiration_policy, expires_at,
+                    identity_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.id,
+                    record.memory_type.value,
+                    record.title,
+                    record.content,
+                    json.dumps(record.tags, ensure_ascii=True),
+                    record.source_trace_id,
+                    record.confidence,
+                    record.created_at,
+                    record.updated_at,
+                    record.semantic_key,
+                    record.scope,
+                    record.status.value,
+                    record.observation_count,
+                    record.expiration_policy.value,
+                    record.expires_at,
+                    record.identity_key,
+                ),
+            )
+            if record.status is MemoryStatus.ACTIVE:
+                self._supersede_conflicts(conn, record, record.id)
+        return record
+
+    @staticmethod
+    def _semantic_key(candidate: MemoryCandidate) -> str:
+        if candidate.semantic_key:
+            return candidate.semantic_key
+        match = re.search(r"\b(branch|language|python|java|port)\s*=?", candidate.content, re.I)
+        if match:
+            return f"project:{match.group(1).lower()}"
+        fallback = f"{candidate.title}\n{candidate.content}".casefold().encode("utf-8")
+        return f"memory:{hashlib.sha256(fallback).hexdigest()[:16]}"
+
+    @staticmethod
+    def _identity_key(candidate: MemoryCandidate) -> str:
+        normalized = " ".join(candidate.content.casefold().split())
+        value = "|".join(
+            (
+                str(candidate.memory_type.value),
+                candidate.scope,
+                candidate.semantic_key,
+                normalized,
+            )
+        )
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _supersede_conflicts(conn, candidate, keep_id: str) -> None:
+        semantic_key = candidate.semantic_key
+        scope = candidate.scope
+        conn.execute(
+            """
+            UPDATE memories SET status = ?, updated_at = ?
+            WHERE semantic_key = ? AND scope = ? AND status = ? AND id != ?
+            """,
+            (
+                MemoryStatus.SUPERSEDED.value,
+                _now(),
+                semantic_key,
+                scope,
+                MemoryStatus.ACTIVE.value,
+                keep_id,
+            ),
+        )
 
 
 def _memory_from_row(row: dict[str, Any]) -> MemoryRecord:
@@ -444,9 +693,28 @@ def _memory_from_row(row: dict[str, Any]) -> MemoryRecord:
         tags=json.loads(tags) if isinstance(tags, str) else tags,
         source_trace_id=str(row["source_trace_id"]),
         confidence=float(row["confidence"]),
+        semantic_key=str(row.get("semantic_key") or ""),
+        scope=str(row.get("scope") or "global"),
+        status=MemoryStatus(str(row.get("status") or MemoryStatus.ACTIVE.value)),
+        observation_count=int(row.get("observation_count") or 1),
+        expiration_policy=MemoryExpirationPolicy(
+            str(row.get("expiration_policy") or MemoryExpirationPolicy.LONG_LIVED.value)
+        ),
+        expires_at=row.get("expires_at"),
+        identity_key=str(row.get("identity_key") or ""),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
     )
+
+
+def _is_expired(value: str, now: datetime) -> bool:
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        return True
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    return timestamp <= now
 
 
 def _query_terms(query: str) -> list[str]:

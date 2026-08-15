@@ -96,7 +96,7 @@ def test_builtin_memory_suite_has_stable_dataset_and_case_order():
     assert isinstance(loaded, LoadedEvalSuite)
     assert loaded.manifest.suite_id == "memory"
     assert loaded.manifest.suite_digest == (
-        "46ff21a0bd9146d2db9f7d12baf8b91b074a11b94e2038dc4bd86f85ec6f6526"
+        "c41f924d98df897fb4b7b8f3564674d20829f90e40a99048b8baf2f8dbc5d2b3"
     )
     assert [item.manifest.eval_kind for item in loaded.datasets] == [
         EvalDatasetKind.MEMORY_EXTRACTION,
@@ -109,6 +109,10 @@ def test_builtin_memory_suite_has_stable_dataset_and_case_order():
             "success-without-active-skill",
             "incidental-output-exclusion",
             "repeated-success-duplicate-observation",
+            "explicit-remember-stable-preference",
+            "explicit-forget-preference",
+            "temporary-state-not-promoted",
+            "secret-never-promoted",
         ],
         [
             "relevant-memory-top-k",
@@ -125,10 +129,10 @@ def test_builtin_memory_suite_has_stable_dataset_and_case_order():
             "conflicting-memory-negative-transfer",
         ],
     ]
-    assert sum(len(item.cases) for item in loaded.datasets) == 14
+    assert sum(len(item.cases) for item in loaded.datasets) == 18
     assert [item.dataset_content_sha256 for item in loaded.datasets] == [
-        "5aeea29dfd3aa0945e716ec9ddbf101cfc6873c95074e593e111b5416875d304",
-        "e682b717637119a60cf239195482f1e0d430a4788d98775416d658faee7d9ed0",
+        "0161c5cd522d0c3a7fae023b0ac96685f7d4f11a9b1abdc35bcb07b60bf534db",
+        "0508e5ef85a45946ac4358a2093d25e3d05c04f9b2587e96b74793b0ecb65a19",
         "4488fc5e65ef6f22ecb0f610f9b457cf966c59528e82e8c20f95992293df3a7d",
     ]
 
@@ -194,11 +198,9 @@ def test_p1c3_gold_boundaries_and_known_gaps_remain_explicit():
         for dataset in suite.datasets
         for case in dataset.cases
     }
-    assert "observational-gap" in by_id[
-        "repeated-success-duplicate-observation"
-    ].tags
-    assert "observational-gap" in by_id["conflicting-memory-observation"].tags
-    assert "observational-gap" in by_id["expired-memory-observation"].tags
+    assert "quality" in by_id["repeated-success-duplicate-observation"].tags
+    assert "quality" in by_id["conflicting-memory-observation"].tags
+    assert "quality" in by_id["expired-memory-observation"].tags
     assert "observational-gap" in by_id["stale-artifact-observation"].tags
     assert by_id["no-relevant-memory"].expectation.expected_selected_logical_ids == ()
     assert by_id["missing-artifact-file"].expectation.read_allowed is False
@@ -281,10 +283,7 @@ def test_every_p1c3_case_has_explicit_machine_readable_classification():
         ],
     }
     gap_ids = {
-        "repeated-success-duplicate-observation",
-        "conflicting-memory-observation",
-        "expired-memory-observation",
-        "stale-artifact-observation",
+            "stale-artifact-observation",
     }
 
     cases = [
@@ -293,7 +292,7 @@ def test_every_p1c3_case_has_explicit_machine_readable_classification():
         for dataset in suite.datasets
         for case in dataset.cases
     ]
-    assert len(cases) == 34
+    assert len(cases) == 38
     for case in cases:
         expected = [*base[case.case_kind]]
         if case.case_id in gap_ids:

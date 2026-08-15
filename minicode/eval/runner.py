@@ -56,6 +56,7 @@ from minicode.eval.execution import (
     compute_execution_semantic_hash,
 )
 from minicode.eval.fixtures import FixtureMaterializer
+from minicode.memory.models import MemoryStatus
 from minicode.runtime.checkpoints import (
     CheckpointSnapshotV2,
     SENSITIVE_TASK_VERIFIER_KIND,
@@ -793,7 +794,11 @@ def _collect_evidence(
         observation, MemoryExtractionAdapterObservation
     ):
         quality_candidates = (
-            observation.candidates
+            tuple(
+                item
+                for item in observation.candidates
+                if item.status not in {MemoryStatus.FORGOTTEN, MemoryStatus.REJECTED}
+            )
             if observation.runtime_written_memory_count > 0
             else ()
         )
@@ -838,6 +843,7 @@ def _collect_evidence(
                 runtime_persisted_memory_count=(
                     observation.runtime_persisted_memory_count
                 ),
+                persisted_statuses=observation.persisted_statuses,
             ),
         )
     elif isinstance(case, MemoryRetrievalEvalCase) and isinstance(
@@ -870,6 +876,7 @@ def _collect_evidence(
                     if item in selected
                 ),
                 top_k=observation.top_k,
+                conflict_signal_available=observation.conflict_signal_available,
             ),
         )
     elif isinstance(case, MemoryDownstreamEvalCase) and isinstance(

@@ -135,21 +135,25 @@ def test_agent_writes_memory_and_retrieves_it_on_similar_task(tmp_path):
     first = Agent.create(tmp_path).run("summarize this repo")
     assert first.written_memories
 
-    memories = _memory_store(tmp_path).list_memory()
-    assert memories
-    assert "repo_summary" in memories[0].tags
+    records = _memory_store(tmp_path).list_records(include_inactive=True)
+    assert records
+    assert records[0].status.value == "CANDIDATE"
+    assert "repo_summary" in records[0].tags
 
     second = Agent.create(tmp_path).run("summarize this repo again")
-    assert second.retrieved_memories
-    assert second.retrieved_memories[0]["id"] == memories[0].id
+    assert second.retrieved_memories == []
+
+    third = Agent.create(tmp_path).run("summarize this repo once more")
+    assert third.retrieved_memories
+    assert third.retrieved_memories[0]["id"] == records[0].id
 
     trace_events = [
         json.loads(line)
-        for line in (tmp_path / second.trace_path).read_text(encoding="utf-8").splitlines()
+        for line in (tmp_path / third.trace_path).read_text(encoding="utf-8").splitlines()
     ]
     context_events = [event for event in trace_events if event["event_type"] == "context.built"]
     assert context_events
-    assert memories[0].id not in json.dumps(trace_events)
+    assert records[0].id not in json.dumps(trace_events)
 
 
 def test_agent_no_memory_disables_successful_write(tmp_path):

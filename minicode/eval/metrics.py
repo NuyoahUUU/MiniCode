@@ -161,10 +161,10 @@ _MEMORY_METRIC_DESCRIPTOR_SPECS = {
         False,
     ),
     "memory_extraction.duplicate_memory_rate.v1": (
-        EvalMetricCapabilityClass.OBSERVATIONAL_GAP,
+        EvalMetricCapabilityClass.CURRENT_RUNTIME_CAPABILITY,
         EvalObservationOrigin.RUNTIME_OBSERVED,
         False,
-        False,
+        True,
     ),
     "memory_retrieval.recall_at_k.v1": (
         EvalMetricCapabilityClass.CURRENT_RUNTIME_CAPABILITY,
@@ -185,16 +185,16 @@ _MEMORY_METRIC_DESCRIPTOR_SPECS = {
         True,
     ),
     "memory_retrieval.conflict_detection_rate.v1": (
-        EvalMetricCapabilityClass.OBSERVATIONAL_GAP,
+        EvalMetricCapabilityClass.CURRENT_RUNTIME_CAPABILITY,
         EvalObservationOrigin.RUNTIME_OBSERVED,
         False,
-        False,
+        True,
     ),
     "memory_retrieval.expired_memory_rejection_rate.v1": (
-        EvalMetricCapabilityClass.OBSERVATIONAL_GAP,
+        EvalMetricCapabilityClass.CURRENT_RUNTIME_CAPABILITY,
         EvalObservationOrigin.RUNTIME_OBSERVED,
         False,
-        False,
+        True,
     ),
     "memory_retrieval.live_provider_success_delta.v1": (
         EvalMetricCapabilityClass.LIVE_PROVIDER_ONLY,
@@ -1266,6 +1266,8 @@ def _aggregate_memory_retrieval(
     irrelevant_selected = 0
     expired_total = 0
     expired_rejected = 0
+    conflict_total = 0
+    conflict_resolved = 0
     for case, result in zip(dataset.cases, results, strict=True):
         if result.result.status not in _EVALUABLE:
             continue
@@ -1282,6 +1284,9 @@ def _aggregate_memory_retrieval(
         expired = set(case.expectation.expired_logical_ids)
         expired_total += len(expired)
         expired_rejected += len(expired - set(evidence.selected_logical_ids))
+        conflicts = set(case.expectation.conflicting_logical_ids)
+        conflict_total += len(conflicts)
+        conflict_resolved += len(conflicts - set(evidence.selected_logical_ids))
     metric_ids = (
         "memory_retrieval.recall_at_k.v1",
         "memory_retrieval.precision_at_k.v1",
@@ -1298,10 +1303,8 @@ def _aggregate_memory_retrieval(
         irrelevant_injection_rate=_ratio(
             metric_ids[2], irrelevant_selected, selected_total
         ),
-        conflict_detection_rate=UnavailableMetricValue(
-            status=MetricStatus.SKIPPED,
-            metric_id=metric_ids[3],
-            reason_code="future_capability_conflict_signal",
+        conflict_detection_rate=_ratio(
+            metric_ids[3], conflict_resolved, conflict_total
         ),
         expired_memory_rejection_rate=_ratio(
             metric_ids[4], expired_rejected, expired_total

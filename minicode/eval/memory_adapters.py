@@ -4,6 +4,7 @@ import re
 import tempfile
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -30,7 +31,7 @@ from minicode.eval.p1c3_fixtures import (
     MemoryRetrievalScenario,
 )
 from minicode.memory.extractor import MemoryExtractor
-from minicode.memory.models import MemoryCandidate
+from minicode.memory.models import MemoryCandidate, MemoryExpirationPolicy
 from minicode.memory.store import MemoryStore, SQLiteStore
 from minicode.llm.base import BaseLLM
 
@@ -56,6 +57,7 @@ class MemoryExtractionAdapterObservation:
     runtime_active_skill_run_count: int
     runtime_written_memory_count: int
     runtime_persisted_memory_count: int
+    persisted_statuses: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,7 @@ class MemoryRetrievalAdapterObservation:
     candidate_logical_ids: tuple[str, ...]
     selected_logical_ids: tuple[str, ...]
     top_k: int
+    conflict_signal_available: bool
 
 
 @dataclass(frozen=True)
@@ -165,9 +168,10 @@ class MemoryExtractionAdapter:
             )
 
         records = tuple(
-            MemoryStore(
-                SQLiteStore(request.materialized.workspace)
-            ).list_memory(limit=128)
+            MemoryStore(SQLiteStore(request.materialized.workspace)).list_records(
+                include_inactive=True,
+                limit=128,
+            )
         )
         runtime_written_count = sum(
             len(item.written_memories) for item in agent_runs
@@ -195,6 +199,7 @@ class MemoryExtractionAdapter:
             ),
             runtime_written_memory_count=runtime_written_count,
             runtime_persisted_memory_count=len(records),
+            persisted_statuses=tuple(record.status.value for record in records),
         )
 
 
@@ -220,6 +225,11 @@ class MemoryRetrievalAdapter:
         store = MemoryStore(SQLiteStore(request.materialized.workspace))
         runtime_to_logical: dict[str, str] = {}
         for item in fixture.records:
+            conflict_key = (
+                "eval:conflicting-memory"
+                if request.case_id == "conflicting-memory-observation"
+                else ""
+            )
             record = store.add_memory(
                 MemoryCandidate(
                     memory_type="procedural",
@@ -228,6 +238,17 @@ class MemoryRetrievalAdapter:
                     tags=[item.source_skill],
                     source_trace_id=f"fixture-{item.logical_id}",
                     confidence=0.8,
+                    semantic_key=conflict_key,
+                    expiration_policy=(
+                        MemoryExpirationPolicy.TIME_SCOPED
+                        if item.dataset_expired
+                        else MemoryExpirationPolicy.LONG_LIVED
+                    ),
+                    expires_at=(
+                        (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+                        if item.dataset_expired
+                        else None
+                    ),
                 )
             )
             runtime_to_logical[record.id] = item.logical_id
@@ -248,6 +269,7 @@ class MemoryRetrievalAdapter:
                 runtime_to_logical[item.memory.id] for item in selected
             ),
             top_k=top_k,
+            conflict_signal_available=True,
         )
 
 

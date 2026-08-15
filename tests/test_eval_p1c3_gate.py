@@ -14,8 +14,11 @@ CONTEXT_SUITE = ROOT / "evals" / "context-suite-v1.json"
 EXPECTED_GATE_ELIGIBLE = {
     "memory_extraction.required_fact_recall.v1",
     "memory_extraction.provenance_completeness.v1",
+    "memory_extraction.duplicate_memory_rate.v1",
     "memory_retrieval.recall_at_k.v1",
     "memory_retrieval.irrelevant_injection_rate.v1",
+    "memory_retrieval.conflict_detection_rate.v1",
+    "memory_retrieval.expired_memory_rejection_rate.v1",
     "memory_downstream.selected_memory_injection_accuracy.v1",
     "context_compression.critical_fact_recall.v1",
     "context_compression.active_constraint_retention.v1",
@@ -159,8 +162,6 @@ def test_ratio_maximum_uses_integer_cross_multiplication(memory_report):
 @pytest.mark.parametrize(
     "metric_id",
     [
-        "memory_extraction.duplicate_memory_rate.v1",
-        "memory_retrieval.conflict_detection_rate.v1",
         "memory_downstream.task_completion.v1",
         "memory_downstream.negative_transfer_rate.v1",
     ],
