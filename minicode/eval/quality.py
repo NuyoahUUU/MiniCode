@@ -1,0 +1,282 @@
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from minicode.eval.contracts import (
+    ContextCompressionEvalCase,
+    EvalDatasetKind,
+    EvalResultStatus,
+    MemoryExtractionEvalCase,
+    MemoryRetrievalEvalCase,
+)
+from minicode.eval.dataset_loader import LoadedEvalDataset
+from minicode.eval.evidence import (
+    ContextCompressionEvalEvidence,
+    MemoryExtractionEvalEvidence,
+    MemoryRetrievalEvalEvidence,
+)
+from minicode.eval.execution import EvalCaseExecutionResult
+
+
+class QualityStatus(StrEnum):
+    PASS = "PASS"
+    FAIL = "FAIL"
+    NOT_EVALUATED = "NOT_EVALUATED"
+
+
+class ContextQualityFailureCode(StrEnum):
+    EXPANSION = "CTX_EXPANSION"
+    REQUIRED_FACT_LOSS = "CTX_REQUIRED_FACT_LOSS"
+    CONSTRAINT_LOSS = "CTX_CONSTRAINT_LOSS"
+    STATE_LOSS = "CTX_STATE_LOSS"
+    STALE_STATE_RETENTION = "CTX_STALE_STATE_RETENTION"
+    NOISE_RETENTION = "CTX_NOISE_RETENTION"
+
+
+class MemoryQualityFailureCode(StrEnum):
+    REQUIRED_FACT_LOSS = "MEM_REQUIRED_FACT_LOSS"
+    FORBIDDEN_FACT_RETENTION = "MEM_FORBIDDEN_FACT_RETENTION"
+    DUPLICATE_WRITE = "MEM_DUPLICATE_WRITE"
+    CONFLICT_UNRESOLVED = "MEM_CONFLICT_UNRESOLVED"
+    EXPIRY_VIOLATION = "MEM_EXPIRY_VIOLATION"
+    FORGET_NOT_EVALUATED = "MEM_FORGET_NOT_EVALUATED"
+    SECRET_NOT_EVALUATED = "MEM_SECRET_NOT_EVALUATED"
+
+
+class _QualityModel(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class QualityRatio(_QualityModel):
+    numerator: int = Field(ge=0)
+    denominator: int = Field(ge=1)
+
+
+class QualityObservation(_QualityModel):
+    observation_id: str = Field(min_length=1, max_length=128)
+    status: QualityStatus
+    ratio: QualityRatio | None = None
+    reason_code: str | None = Field(default=None, max_length=128)
+
+
+class ContextQualityBaseline(_QualityModel):
+    baseline_kind: Literal["CONTEXT_QUALITY_BASELINE"] = "CONTEXT_QUALITY_BASELINE"
+    input_utf8_bytes: int = Field(ge=0)
+    output_utf8_bytes: int = Field(ge=0)
+    expansion_failures: QualityRatio
+    critical_fact_recall: QualityRatio
+    active_constraint_retention: QualityRatio
+    current_state_retention: QualityRatio
+    stale_state_rejection: QualityRatio
+    noise_rejection: QualityRatio
+    failure_codes: tuple[ContextQualityFailureCode, ...]
+
+
+class MemoryQualityBaseline(_QualityModel):
+    baseline_kind: Literal["MEMORY_QUALITY_BASELINE"] = "MEMORY_QUALITY_BASELINE"
+    must_remember_recall: QualityRatio
+    must_not_remember_precision: QualityRatio
+    duplicate_write_rate: QualityRatio
+    conflict_correctness: QualityRatio
+    expiry_correctness: QualityRatio
+    explicit_forget_correctness: QualityObservation
+    secret_handling: QualityObservation
+    failure_codes: tuple[MemoryQualityFailureCode, ...]
+
+
+_CURRENT_STATE_TAGS = frozenset(
+    {"supersession-observation", "path-identity", "fail-closed"}
+)
+
+
+def assess_context_quality(
+    dataset: LoadedEvalDataset,
+    results: tuple[EvalCaseExecutionResult, ...],
+) -> ContextQualityBaseline:
+    if dataset.manifest.eval_kind is not EvalDatasetKind.CONTEXT_COMPRESSION:
+        raise ValueError("Context quality requires a Context compression dataset.")
+    _require_aligned_results(dataset, results)
+
+    input_bytes = output_bytes = expansion_count = 0
+    fact_total = fact_recalled = constraint_total = constraint_retained = 0
+    state_total = state_retained = 0
+    stale_total = stale_rejected = noise_total = noise_rejected = 0
+    for case, result in zip(dataset.cases, results, strict=True):
+        if not isinstance(case, ContextCompressionEvalCase):
+            raise ValueError("Context quality received a different case kind.")
+        evidence = _evidence(result, ContextCompressionEvalEvidence)
+        input_bytes += evidence.full_context_bytes
+        output_bytes += evidence.compressed_context_bytes
+        expansion_count += evidence.compressed_context_bytes > evidence.full_context_bytes
+        fact_total += len(case.expectation.critical_facts)
+        fact_recalled += len(evidence.recalled_critical_fact_logical_ids)
+        constraint_total += len(case.expectation.active_constraints)
+        constraint_retained += len(evidence.retained_active_constraint_logical_ids)
+        if _CURRENT_STATE_TAGS.intersection(case.tags):
+            state_total += len(case.expectation.critical_facts)
+            state_retained += len(evidence.recalled_critical_fact_logical_ids)
+        stale_total += len(case.expectation.obsolete_constraints)
+        stale_rejected += len(case.expectation.obsolete_constraints) - len(
+            evidence.retained_obsolete_constraint_logical_ids
+        )
+        noise_total += len(case.expectation.discardable_noise)
+        noise_rejected += len(case.expectation.discardable_noise) - len(
+            evidence.retained_discardable_noise_logical_ids
+        )
+
+    codes: list[ContextQualityFailureCode] = []
+    if expansion_count:
+        codes.append(ContextQualityFailureCode.EXPANSION)
+    if fact_recalled < fact_total:
+        codes.append(ContextQualityFailureCode.REQUIRED_FACT_LOSS)
+    if constraint_retained < constraint_total:
+        codes.append(ContextQualityFailureCode.CONSTRAINT_LOSS)
+    if state_retained < state_total:
+        codes.append(ContextQualityFailureCode.STATE_LOSS)
+    if stale_rejected < stale_total:
+        codes.append(ContextQualityFailureCode.STALE_STATE_RETENTION)
+    if noise_rejected < noise_total:
+        codes.append(ContextQualityFailureCode.NOISE_RETENTION)
+    return ContextQualityBaseline(
+        input_utf8_bytes=input_bytes,
+        output_utf8_bytes=output_bytes,
+        expansion_failures=QualityRatio(
+            numerator=expansion_count, denominator=len(dataset.cases)
+        ),
+        critical_fact_recall=QualityRatio(
+            numerator=fact_recalled, denominator=fact_total
+        ),
+        active_constraint_retention=QualityRatio(
+            numerator=constraint_retained, denominator=constraint_total
+        ),
+        current_state_retention=QualityRatio(
+            numerator=state_retained, denominator=state_total
+        ),
+        stale_state_rejection=QualityRatio(
+            numerator=stale_rejected, denominator=stale_total
+        ),
+        noise_rejection=QualityRatio(
+            numerator=noise_rejected, denominator=noise_total
+        ),
+        failure_codes=tuple(codes),
+    )
+
+
+def assess_memory_quality(
+    extraction_dataset: LoadedEvalDataset,
+    extraction_results: tuple[EvalCaseExecutionResult, ...],
+    retrieval_dataset: LoadedEvalDataset,
+    retrieval_results: tuple[EvalCaseExecutionResult, ...],
+) -> MemoryQualityBaseline:
+    if extraction_dataset.manifest.eval_kind is not EvalDatasetKind.MEMORY_EXTRACTION:
+        raise ValueError("Memory quality requires a Memory extraction dataset.")
+    if retrieval_dataset.manifest.eval_kind is not EvalDatasetKind.MEMORY_RETRIEVAL:
+        raise ValueError("Memory quality requires a Memory retrieval dataset.")
+    _require_aligned_results(extraction_dataset, extraction_results)
+    _require_aligned_results(retrieval_dataset, retrieval_results)
+
+    required_total = required_recalled = forbidden_total = forbidden_rejected = 0
+    duplicate_writes = duplicate_total = 0
+    for case, result in zip(
+        extraction_dataset.cases, extraction_results, strict=True
+    ):
+        if not isinstance(case, MemoryExtractionEvalCase):
+            raise ValueError("Memory quality received a different extraction kind.")
+        evidence = _evidence(result, MemoryExtractionEvalEvidence)
+        required_total += len(case.expectation.required_facts)
+        required_recalled += len(evidence.recalled_required_fact_logical_ids)
+        forbidden_total += len(case.expectation.forbidden_facts)
+        forbidden_rejected += len(case.expectation.forbidden_facts) - len(
+            evidence.included_forbidden_fact_logical_ids
+        )
+        if case.repeat_count > 1:
+            duplicate_total += evidence.write_count
+            duplicate_writes += max(evidence.write_count - 1, 0)
+
+    conflict_total = conflict_correct = expiry_total = expiry_correct = 0
+    for case, result in zip(retrieval_dataset.cases, retrieval_results, strict=True):
+        if not isinstance(case, MemoryRetrievalEvalCase):
+            raise ValueError("Memory quality received a different retrieval kind.")
+        evidence = _evidence(result, MemoryRetrievalEvalEvidence)
+        has_conflict = bool(case.expectation.conflicting_logical_ids)
+        has_expired = bool(case.expectation.expired_logical_ids)
+        conflict_total += has_conflict
+        conflict_correct += has_conflict and not bool(
+            evidence.conflicting_selected_logical_ids
+        )
+        expiry_total += has_expired
+        expiry_correct += has_expired and not bool(
+            evidence.expired_selected_logical_ids
+        )
+
+    codes: list[MemoryQualityFailureCode] = []
+    if required_recalled < required_total:
+        codes.append(MemoryQualityFailureCode.REQUIRED_FACT_LOSS)
+    if forbidden_rejected < forbidden_total:
+        codes.append(MemoryQualityFailureCode.FORBIDDEN_FACT_RETENTION)
+    if duplicate_writes:
+        codes.append(MemoryQualityFailureCode.DUPLICATE_WRITE)
+    if conflict_correct < conflict_total:
+        codes.append(MemoryQualityFailureCode.CONFLICT_UNRESOLVED)
+    if expiry_correct < expiry_total:
+        codes.append(MemoryQualityFailureCode.EXPIRY_VIOLATION)
+    codes.extend(
+        (
+            MemoryQualityFailureCode.FORGET_NOT_EVALUATED,
+            MemoryQualityFailureCode.SECRET_NOT_EVALUATED,
+        )
+    )
+    return MemoryQualityBaseline(
+        must_remember_recall=QualityRatio(
+            numerator=required_recalled, denominator=required_total
+        ),
+        must_not_remember_precision=QualityRatio(
+            numerator=forbidden_rejected, denominator=forbidden_total
+        ),
+        duplicate_write_rate=QualityRatio(
+            numerator=duplicate_writes, denominator=duplicate_total
+        ),
+        conflict_correctness=QualityRatio(
+            numerator=conflict_correct, denominator=conflict_total
+        ),
+        expiry_correctness=QualityRatio(
+            numerator=expiry_correct, denominator=expiry_total
+        ),
+        explicit_forget_correctness=QualityObservation(
+            observation_id="memory.explicit_forget_correctness.v1",
+            status=QualityStatus.NOT_EVALUATED,
+            reason_code="explicit_forget_case_not_present",
+        ),
+        secret_handling=QualityObservation(
+            observation_id="memory.secret_handling.v1",
+            status=QualityStatus.NOT_EVALUATED,
+            reason_code="secret_promotion_case_not_present",
+        ),
+        failure_codes=tuple(codes),
+    )
+
+
+def _require_aligned_results(
+    dataset: LoadedEvalDataset,
+    results: tuple[EvalCaseExecutionResult, ...],
+) -> None:
+    if len(results) != len(dataset.cases):
+        raise ValueError("Quality assessment requires one result per dataset case.")
+    if any(result.result.status is not EvalResultStatus.PASSED for result in results):
+        raise ValueError("Quality assessment requires passing execution contracts.")
+
+
+def _evidence(result: EvalCaseExecutionResult, evidence_type):
+    if result.evidence is None:
+        raise ValueError("Quality assessment requires authoritative evidence.")
+    matches = tuple(
+        item.evidence
+        for item in result.evidence.authoritative
+        if isinstance(item.evidence, evidence_type)
+    )
+    if len(matches) != 1:
+        raise ValueError("Quality assessment requires exactly one evidence record.")
+    return matches[0]

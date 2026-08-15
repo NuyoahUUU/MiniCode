@@ -58,6 +58,17 @@ from minicode.eval.runner import (
     EvalRunner,
     detect_eval_capabilities,
 )
+from minicode.eval.quality import (
+    ContextQualityBaseline,
+    ContextQualityFailureCode,
+    MemoryQualityBaseline,
+    MemoryQualityFailureCode,
+    QualityObservation,
+    QualityRatio,
+    QualityStatus,
+    assess_context_quality,
+    assess_memory_quality,
+)
 from minicode.eval.metrics import (
     ArtifactRehydrationMetricSummaryV1,
     METRIC_CONTRACT_VERSION,
@@ -229,6 +240,15 @@ __all__ = [
     "GateUnavailableAction",
     "GateUnavailableValueV1",
     "EvalRunner",
+    "ContextQualityBaseline",
+    "ContextQualityFailureCode",
+    "MemoryQualityBaseline",
+    "MemoryQualityFailureCode",
+    "QualityObservation",
+    "QualityRatio",
+    "QualityStatus",
+    "assess_context_quality",
+    "assess_memory_quality",
     "EvalSkipReason",
     "EvalSuiteDatasetRef",
     "EvalSuiteManifest",
