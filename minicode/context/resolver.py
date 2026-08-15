@@ -139,12 +139,18 @@ class ContextResolver:
                 )
             )
         if memories:
-            lines = ["Retrieved memories:"]
+            lines = [
+                "Retrieved memories:",
+                "These are historical evidence.",
+                "Current task, current project state, and latest user correction take precedence.",
+            ]
             for memory in memories[:5]:
                 lines.extend(
                     [
                         f"- id: {memory.get('id')}",
                         f"  type: {memory.get('memory_type')}",
+                        f"  scope: {memory.get('scope', 'global')}",
+                        f"  status: {memory.get('status', 'ACTIVE')}",
                         f"  title: {memory.get('title')}",
                         f"  content: {str(memory.get('content', ''))[:1200]}",
                         "  tags: "

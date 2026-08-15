@@ -18,11 +18,11 @@ _SECRET_RE = re.compile(
     re.IGNORECASE,
 )
 _REMEMBER_RE = re.compile(
-    r"(?:\b(?:please\s+)?remember(?:\s+that)?\b|记住)\s*[:：]?\s*(.+)",
+    r"^\s*(?:(?:please\s+)?remember(?:\s+that)?\b|请?记住)\s*[:：]?\s*(.+)",
     re.IGNORECASE,
 )
 _FORGET_RE = re.compile(
-    r"(?:\bforget\b|\bdon't\s+remember\b|\bremove\s+this\s+preference\b|忘记|不要记住)\s*[:：]?\s*(.+)",
+    r"^\s*(?:forget\b|don't\s+remember\b|remove\s+this\s+preference\b|忘记|不要记住)\s*[:：]?\s*(.+)",
     re.IGNORECASE,
 )
 _EPHEMERAL_RE = re.compile(
@@ -142,6 +142,12 @@ class MemoryExtractor:
         memory_type, semantic_key = MemoryExtractor._classify_fact(fact)
         if ephemeral:
             memory_type = MemoryType.TRANSIENT_TASK_STATE
+        scope = (
+            "project"
+            if memory_type
+            in {MemoryType.PROJECT_DECISION, MemoryType.LONG_LIVED_CONSTRAINT}
+            else "global"
+        )
         return MemoryCandidate(
             memory_type=memory_type,
             title="Explicit user memory",
@@ -150,7 +156,7 @@ class MemoryExtractor:
             source_trace_id=source_trace_id,
             confidence=1.0,
             semantic_key=semantic_key,
-            scope="global",
+            scope=scope,
             status=status,
             expiration_policy=(
                 MemoryExpirationPolicy.EPHEMERAL

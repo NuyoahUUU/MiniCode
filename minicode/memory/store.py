@@ -504,12 +504,20 @@ class MemoryStore:
             active=False,
         )
 
-    def search_memory(self, query: str, limit: int = 5) -> list[MemorySearchResult]:
+    def search_memory(
+        self,
+        query: str,
+        limit: int = 5,
+        *,
+        scope: str | None = None,
+    ) -> list[MemorySearchResult]:
         terms = _query_terms(query)
         if not terms:
             return []
         results: list[MemorySearchResult] = []
         for memory in self.list_memory(limit=1000):
+            if scope is not None and memory.scope not in {"global", scope}:
+                continue
             text = " ".join(
                 [memory.title, memory.content, " ".join(memory.tags)]
             ).lower()
@@ -522,6 +530,8 @@ class MemoryStore:
                 score += 2.0
             if any(term in memory.tags for term in matched):
                 score += 1.0
+            if scope is not None and memory.scope == scope:
+                score += 1.0
             results.append(
                 MemorySearchResult(
                     memory=memory,
@@ -529,7 +539,8 @@ class MemoryStore:
                     matched_terms=matched,
                 )
             )
-        results.sort(key=lambda item: (-item.score, item.memory.updated_at))
+        results.sort(key=lambda item: item.memory.updated_at, reverse=True)
+        results.sort(key=lambda item: item.score, reverse=True)
         return results[:limit]
 
     def list_memory(self, limit: int = 50) -> list[MemoryRecord]:

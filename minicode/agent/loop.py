@@ -318,7 +318,7 @@ class Agent:
                     skill_tools=authorized if selected is not None else None,
                 )
                 retrieved = (
-                    self.memory_store.search_memory(task, limit=5)
+                    self.memory_store.search_memory(task, limit=5, scope="project")
                     if selected is not None
                     else []
                 )
