@@ -63,7 +63,7 @@ def test_context_compressor_externalizes_large_tool_outputs(tmp_path):
 
         assert result.raw_output_artifact_id is not None
         assert result.raw_output_artifact_id in result.content
-        assert len(result.content) <= 4000
+        assert len(result.content.encode("utf-8")) <= 4000
         assert "[compressed observation]" in result.content
         assert "ERROR: final failure" in artifact_store.read_text(
             result.raw_output_artifact_id

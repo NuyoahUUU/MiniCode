@@ -267,8 +267,8 @@ def test_artifact_reference_survives_compression_without_rehydration_claim(tmp_p
     sqlite_store.initialize()
     compressor = ContextCompressor(
         ArtifactStore(tmp_path, sqlite_store),
-        threshold_chars=1,
-        max_observation_chars=256,
+        threshold_bytes=1,
+        max_observation_bytes=256,
     )
     raw = "\n".join(
         ["verbose tool output"] * 80

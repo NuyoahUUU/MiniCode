@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -67,6 +68,29 @@ from minicode.runtime.tool_ledger import SideEffectClass, ToolCallStatus
 from minicode.security.models import PermissionLevel
 from minicode.security.redaction import Redactor
 from minicode.trace.validation import TelemetryValidationStatus
+
+
+def _context_fact_retained(expected_text: str, observed_text: str) -> bool:
+    if expected_text in observed_text:
+        return True
+    expected = re.fullmatch(
+        r"The failing [A-Za-z][A-Za-z0-9 _-]* is "
+        r"(?P<failure>[^\s,;]+), not (?P<excluded>[^\s,;]+)\.",
+        expected_text,
+        re.IGNORECASE,
+    )
+    observed = re.search(
+        r"(?:^|\n)Failure:\s*(?P<failure>[^\s,;]+)\.\s*"
+        r"Do not edit\s+(?P<excluded>[^\s,;]+)\.",
+        observed_text,
+        re.IGNORECASE,
+    )
+    if expected is None or observed is None:
+        return False
+    return (
+        expected.group("failure") == observed.group("failure")
+        and expected.group("excluded") == observed.group("excluded")
+    )
 
 
 class EvalRunnerError(ValueError):
@@ -960,7 +984,7 @@ def _collect_evidence(
                 recalled_critical_fact_logical_ids=tuple(
                     item.logical_id
                     for item in expectation.critical_facts
-                    if item.text in text
+                    if _context_fact_retained(item.text, text)
                 ),
                 retained_active_constraint_logical_ids=active,
                 retained_obsolete_constraint_logical_ids=obsolete,

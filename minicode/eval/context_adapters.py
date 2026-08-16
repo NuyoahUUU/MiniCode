@@ -235,8 +235,8 @@ class ContextCompressionAdapter:
         tool_call = ToolCall(name="read_file", arguments={"path": "eval-context"})
         compressed = ContextCompressor(
             artifact_store,
-            threshold_chars=1,
-            max_observation_chars=request.max_summary_bytes,
+            threshold_bytes=1,
+            max_observation_bytes=request.max_summary_bytes,
         ).compress(
             tool_call,
             ToolResult(name="read_file", ok=True, content=full_text),
@@ -405,8 +405,8 @@ def _compress_context_sections(
     call = ToolCall(name="read_file", arguments={"path": "eval-context"})
     compressed = ContextCompressor(
         artifact_store,
-        threshold_chars=1,
-        max_observation_chars=512,
+        threshold_bytes=1,
+        max_observation_bytes=512,
     ).compress(call, ToolResult(name="read_file", ok=True, content=full_text))
     candidates = ContextResolver().resolve(
         task=request.task,

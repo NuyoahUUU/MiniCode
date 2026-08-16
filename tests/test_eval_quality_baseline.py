@@ -20,33 +20,60 @@ def _dataset(name: str):
     return load_eval_dataset(ROOT / "evals" / "datasets" / name / "manifest.json")
 
 
-def test_context_quality_assessment_tracks_the_remediated_benchmark():
+def test_context_quality_assessment_tracks_the_completed_benchmark():
     dataset = _dataset("context-compression-v1")
     baseline = assess_context_quality(dataset, EvalRunner().run_suite(dataset))
 
     assert baseline.input_utf8_bytes == 3073
-    assert baseline.output_utf8_bytes == 1239
+    assert baseline.output_utf8_bytes == 1082
     assert baseline.expansion_failures.model_dump() == {
         "numerator": 0,
         "denominator": 8,
     }
     assert baseline.critical_fact_recall.model_dump() == {
-        "numerator": 4,
+        "numerator": 8,
         "denominator": 8,
     }
     assert baseline.active_constraint_retention.model_dump() == {
-        "numerator": 3,
+        "numerator": 6,
         "denominator": 6,
     }
     assert baseline.current_state_retention.model_dump() == {
-        "numerator": 2,
+        "numerator": 5,
         "denominator": 5,
     }
-    assert baseline.failure_codes == (
-        ContextQualityFailureCode.REQUIRED_FACT_LOSS,
-        ContextQualityFailureCode.CONSTRAINT_LOSS,
-        ContextQualityFailureCode.STATE_LOSS,
-    )
+    assert baseline.failure_codes == ()
+
+
+def test_phase_c_context_quality_closes_remaining_deterministic_losses():
+    dataset = _dataset("context-compression-v1")
+    observed = assess_context_quality(dataset, EvalRunner().run_suite(dataset))
+
+    assert observed.expansion_failures.model_dump() == {
+        "numerator": 0,
+        "denominator": 8,
+    }
+    assert observed.critical_fact_recall.model_dump() == {
+        "numerator": 8,
+        "denominator": 8,
+    }
+    assert observed.active_constraint_retention.model_dump() == {
+        "numerator": 6,
+        "denominator": 6,
+    }
+    assert observed.current_state_retention.model_dump() == {
+        "numerator": 5,
+        "denominator": 5,
+    }
+    assert observed.stale_state_rejection.model_dump() == {
+        "numerator": 2,
+        "denominator": 2,
+    }
+    assert observed.noise_rejection.model_dump() == {
+        "numerator": 7,
+        "denominator": 7,
+    }
+    assert observed.failure_codes == ()
 
 
 def test_context_failure_taxonomy_is_complete_and_stable():

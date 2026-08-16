@@ -20,7 +20,7 @@ from minicode.eval.execution import (
     build_execution_semantic_payload,
     compute_execution_semantic_hash,
 )
-from minicode.eval.runner import EvalRunner
+from minicode.eval.runner import EvalRunner, _context_fact_retained
 from minicode.memory.store import SQLiteStore
 from minicode.runtime.recovery_models import ArtifactVerificationStatus
 
@@ -495,3 +495,29 @@ def test_context_fixed_policy_empty_expected_sequence_never_completes():
     assert observation.completed is False
     assert observation.tool_sequence == ()
     assert observation.tool_sequence == ()
+
+
+def test_context_fact_match_accepts_compact_full_path_relationship():
+    expected = (
+        "The failing config is services/web/config.py, not tools/config.py."
+    )
+    observed = "Failure: services/web/config.py. Do not edit tools/config.py."
+
+    assert _context_fact_retained(expected, observed) is True
+
+
+@pytest.mark.parametrize(
+    "observed",
+    [
+        "Failure: services/worker/config.py. Do not edit tools/config.py.",
+        "Failure: services/web/config.py. Do not edit scripts/config.py.",
+        "Failure: config.py. Do not edit config.py.",
+        "Do not edit tools/config.py.",
+    ],
+)
+def test_context_fact_match_rejects_wrong_or_incomplete_path_relationship(observed):
+    expected = (
+        "The failing config is services/web/config.py, not tools/config.py."
+    )
+
+    assert _context_fact_retained(expected, observed) is False
