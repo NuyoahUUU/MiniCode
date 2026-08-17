@@ -94,9 +94,15 @@ def test_latest_edit_scope_supersedes_previous_scope_generically(tmp_path):
 
     result = _compress(_compressor(tmp_path, max_observation_bytes=160), raw)
     observed = result.compressed_observation
+    relations = result.data["context_compression"]["relations"]
 
-    assert "Edit only packages/current_totals.py." in observed
+    assert "packages/current_totals.py" in observed
     assert "packages/legacy_totals.py" not in observed
+    assert {
+        "kind": "edit_target",
+        "subject": "path",
+        "value": "packages/current_totals.py",
+    } in relations
 
 
 def test_tight_budget_selects_verified_state_and_constraint_before_metadata(tmp_path):
@@ -110,9 +116,14 @@ def test_tight_budget_selects_verified_state_and_constraint_before_metadata(tmp_
 
     result = _compress(_compressor(tmp_path, max_observation_bytes=128), raw)
     observed = result.compressed_observation
+    relations = result.data["context_compression"]["relations"]
 
     assert "The only verified failure is RuntimeError in services/loader.py." in observed
-    assert "do not invent" in observed.casefold()
+    assert {
+        "kind": "no_invention",
+        "subject": "repair_result",
+        "value": "unobserved",
+    } in relations
     assert len(observed.encode("utf-8")) <= 128
 
 
@@ -126,10 +137,21 @@ def test_same_basename_paths_keep_distinct_semantic_identity(tmp_path):
 
     result = _compress(_compressor(tmp_path, max_observation_bytes=96), raw)
     observed = result.compressed_observation
+    relations = result.data["context_compression"]["relations"]
 
     assert "apps/web/settings.py" in observed
-    assert "Do not edit scripts/settings.py." in observed
+    assert "scripts/settings.py" in observed
     assert observed.count("settings.py") == 2
+    assert {
+        "kind": "failure_path",
+        "subject": "path",
+        "value": "apps/web/settings.py",
+    } in relations
+    assert {
+        "kind": "protected_path",
+        "subject": "path",
+        "value": "scripts/settings.py",
+    } in relations
     assert len(observed.encode("utf-8")) <= len(raw.encode("utf-8"))
 
 
@@ -146,10 +168,26 @@ def test_multiple_artifact_refs_are_assembled_without_merging_identity(tmp_path)
 
     result = _compress(_compressor(tmp_path, max_observation_bytes=160), raw)
     observed = result.compressed_observation
+    metadata = result.data["context_compression"]
 
     assert "artifact_ref: artifact-coverage" in observed
     assert "artifact_ref: artifact-patch" in observed
-    assert "Artifact are required for review" in observed
+    assert "See coverage report Artifact." in observed
+    assert "See patch summary Artifact." in observed
+    assert metadata["retained_source_refs"] == [
+        "artifact-coverage",
+        "artifact-patch",
+    ]
+    assert {
+        "kind": "artifact_provenance",
+        "subject": "coverage report",
+        "value": "artifact-coverage",
+    } in metadata["relations"]
+    assert {
+        "kind": "artifact_provenance",
+        "subject": "patch summary",
+        "value": "artifact-patch",
+    } in metadata["relations"]
     assert "decorative progress output" not in observed
     assert len(observed.encode("utf-8")) <= 160
 
@@ -208,9 +246,15 @@ def test_latest_scope_paraphrases_share_supersession_semantics(tmp_path, verb):
     )
 
     observed = _compress(_compressor(tmp_path, max_observation_bytes=160), raw)
+    relations = observed.data["context_compression"]["relations"]
 
-    assert "Edit only packages/live_rules.py." in observed.compressed_observation
+    assert "packages/live_rules.py" in observed.compressed_observation
     assert "packages/old_rules.py" not in observed.compressed_observation
+    assert {
+        "kind": "edit_target",
+        "subject": "path",
+        "value": "packages/live_rules.py",
+    } in relations
 
 
 def test_chinese_state_constraint_and_correction_survive_noise(tmp_path):
@@ -305,3 +349,265 @@ def test_oversized_p0_candidate_is_truncated_after_selection(tmp_path):
 
     assert "Current state:" in observed
     assert len(observed.encode("utf-8")) <= 64
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "abcdefghi",
+        "中文",
+        "A界B",
+        "🙂state",
+        "“A”",
+    ],
+)
+@pytest.mark.parametrize("budget_delta", [-1, 0, 1])
+def test_utf8_byte_boundary_degrades_continuously(
+    tmp_path,
+    raw,
+    budget_delta,
+):
+    input_bytes = len(raw.encode("utf-8"))
+    budget = input_bytes + budget_delta
+    store = SQLiteStore(tmp_path)
+    store.initialize()
+    compressor = ContextCompressor(
+        ArtifactStore(tmp_path, store),
+        threshold_bytes=input_bytes - 1,
+        max_observation_bytes=budget,
+    )
+
+    result = _compress(compressor, raw)
+    observed = result.compressed_observation
+
+    assert observed
+    assert observed.encode("utf-8").decode("utf-8") == observed
+    assert len(observed.encode("utf-8")) <= budget
+    if budget >= input_bytes:
+        assert observed == raw
+
+
+def test_candidate_text_has_no_implicit_character_cap(tmp_path):
+    raw = "Current state: " + ("x" * 520) + "RETAINED-SENTINEL" + ("y" * 300)
+
+    result = _compress(_compressor(tmp_path, max_observation_bytes=700), raw)
+    observed_bytes = len(result.compressed_observation.encode("utf-8"))
+
+    assert "RETAINED-SENTINEL" in result.compressed_observation
+    assert 500 < observed_bytes <= 700
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Current target branch: main.\nLatest target branch: feature/phase-c.",
+        "The active branch is main.\nThe target is now feature/phase-c.",
+        "Current branch=main.\nLatest branch=feature/phase-c.",
+    ],
+)
+def test_latest_branch_state_supersedes_current_state_by_identity(tmp_path, raw):
+    result = _compress(_compressor(tmp_path, max_observation_bytes=256), raw)
+    observed = result.compressed_observation
+    relations = result.data["context_compression"]["relations"]
+
+    assert "feature/phase-c" in observed
+    assert "main" not in observed
+    assert {
+        "kind": "current_state",
+        "subject": "branch",
+        "value": "feature/phase-c",
+    } in relations
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        (
+            "The failing file is services/api/config.py; "
+            "avoid editing tools/config.py."
+        ),
+        "Failure detected in services/api/config.py; keep tools/config.py unchanged.",
+        "Failure: services/api/config.py. Do not change tools/config.py.",
+    ],
+)
+def test_path_relationship_paraphrases_have_structured_full_path_identity(
+    tmp_path,
+    raw,
+):
+    result = _compress(_compressor(tmp_path, max_observation_bytes=160), raw)
+    relations = result.data["context_compression"]["relations"]
+
+    assert {
+        "kind": "failure_path",
+        "subject": "path",
+        "value": "services/api/config.py",
+    } in relations
+    assert {
+        "kind": "protected_path",
+        "subject": "path",
+        "value": "tools/config.py",
+    } in relations
+
+
+@pytest.mark.parametrize(
+    ("raw", "failure_path", "protected_path"),
+    [
+        (
+            "Failure: /srv/app/config.py. Do not edit /srv/ref/config.py.",
+            "/srv/app/config.py",
+            "/srv/ref/config.py",
+        ),
+        (
+            "Failure: 项目/服务/config.py. Keep 项目/参考/config.py unchanged.",
+            "项目/服务/config.py",
+            "项目/参考/config.py",
+        ),
+        (
+            r"Failure: C:\repo\app\config.py. "
+            r"Do not edit C:\repo\ref\config.py.",
+            r"C:\repo\app\config.py",
+            r"C:\repo\ref\config.py",
+        ),
+    ],
+)
+def test_path_relations_preserve_absolute_unicode_and_windows_identity(
+    tmp_path,
+    raw,
+    failure_path,
+    protected_path,
+):
+    result = _compress(_compressor(tmp_path, max_observation_bytes=256), raw)
+    relations = result.data["context_compression"]["relations"]
+
+    assert {
+        "kind": "failure_path",
+        "subject": "path",
+        "value": failure_path,
+    } in relations
+    assert {
+        "kind": "protected_path",
+        "subject": "path",
+        "value": protected_path,
+    } in relations
+
+
+def test_required_fact_and_single_source_are_selected_as_one_bundle(tmp_path):
+    raw = "\n".join(
+        [
+            "Failure detected in src/reader.py.",
+            "artifact_ref: artifact-reader-log",
+            *["verbose tool output"] * 20,
+        ]
+    )
+
+    result = _compress(_compressor(tmp_path, max_observation_bytes=112), raw)
+    metadata = result.data["context_compression"]
+
+    assert "src/reader.py" in result.compressed_observation
+    assert "artifact_ref: artifact-reader-log" in result.compressed_observation
+    assert metadata["retained_source_refs"] == ["artifact-reader-log"]
+    assert metadata["dropped_required_source_refs"] == []
+
+
+def test_multiple_required_sources_keep_distinct_identity(tmp_path):
+    raw = "\n".join(
+        [
+            "Failure detected in services/api/parser.py.",
+            "artifact_ref: artifact-api-parser",
+            "Failure detected in services/worker/parser.py.",
+            "artifact_ref: artifact-worker-parser",
+            *["decorative progress output"] * 20,
+        ]
+    )
+
+    result = _compress(_compressor(tmp_path, max_observation_bytes=190), raw)
+    metadata = result.data["context_compression"]
+
+    assert metadata["retained_source_refs"] == [
+        "artifact-api-parser",
+        "artifact-worker-parser",
+    ]
+    assert "services/api/parser.py" in result.compressed_observation
+    assert "services/worker/parser.py" in result.compressed_observation
+
+
+def test_optional_source_does_not_displace_required_current_state(tmp_path):
+    raw = "\n".join(
+        [
+            "decorative progress output",
+            "artifact_ref: artifact-optional-progress",
+            "Current branch: feature/context-fix.",
+        ]
+    )
+
+    result = _compress(_compressor(tmp_path, max_observation_bytes=48), raw)
+    metadata = result.data["context_compression"]
+
+    assert "feature/context-fix" in result.compressed_observation
+    assert "artifact-optional-progress" not in result.compressed_observation
+    assert metadata["dropped_required_source_refs"] == []
+
+
+def test_dropped_p2_fact_provenance_is_reported_as_degraded(tmp_path):
+    raw = "\n".join(
+        [
+            "Current branch: feature/context-fix.",
+            "Release checksum abcdef.",
+            "artifact_ref: artifact-release-checksum",
+        ]
+    )
+
+    result = _compress(_compressor(tmp_path, max_observation_bytes=48), raw)
+    metadata = result.data["context_compression"]
+
+    assert "feature/context-fix" in result.compressed_observation
+    assert "Release checksum abcdef." not in result.compressed_observation
+    assert "artifact-release-checksum" not in result.compressed_observation
+    assert metadata["degraded"] is True
+    assert metadata["degradation_reason"] == (
+        "required_provenance_exceeds_byte_budget"
+    )
+    assert metadata["dropped_required_source_refs"] == [
+        "artifact-release-checksum"
+    ]
+
+
+def test_tight_budget_preserves_required_provenance_without_synthesized_text(tmp_path):
+    raw = "\n".join(
+        [
+            "The only verified failure is ValueError in src/parser.py.",
+            "artifact_ref: artifact-parser-log",
+            "frame a frame b frame c frame d frame e",
+        ]
+    )
+
+    result = _compress(_compressor(tmp_path, max_observation_bytes=128), raw)
+    metadata = result.data["context_compression"]
+
+    assert "The only verified failure is ValueError in src/parser.py." in (
+        result.compressed_observation
+    )
+    assert "artifact_ref: artifact-parser-log" in result.compressed_observation
+    assert metadata["retained_source_refs"] == ["artifact-parser-log"]
+    assert metadata["dropped_required_source_refs"] == []
+    assert len(result.compressed_observation.encode("utf-8")) <= 128
+
+
+def test_unfit_required_provenance_reports_explicit_degradation(tmp_path):
+    raw = "\n".join(
+        [
+            "Failure detected in services/parser.py.",
+            "artifact_ref: artifact-parser-diagnostics",
+        ]
+    )
+
+    result = _compress(_compressor(tmp_path, max_observation_bytes=24), raw)
+    metadata = result.data["context_compression"]
+
+    assert result.compressed_observation
+    assert len(result.compressed_observation.encode("utf-8")) <= 24
+    assert metadata["degraded"] is True
+    assert metadata["degradation_reason"] == "required_provenance_exceeds_byte_budget"
+    assert metadata["dropped_required_source_refs"] == [
+        "artifact-parser-diagnostics"
+    ]

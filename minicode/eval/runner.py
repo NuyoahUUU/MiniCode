@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from minicode.eval.adapters import (
     AgentAdapterObservation,
@@ -70,27 +70,176 @@ from minicode.security.redaction import Redactor
 from minicode.trace.validation import TelemetryValidationStatus
 
 
-def _context_fact_retained(expected_text: str, observed_text: str) -> bool:
+def _relation_identities(
+    relations: Iterable[object],
+) -> frozenset[tuple[str, str, str]]:
+    identities: set[tuple[str, str, str]] = set()
+    for relation in relations:
+        if isinstance(relation, Mapping):
+            kind = relation.get("kind")
+            subject = relation.get("subject")
+            value = relation.get("value")
+        else:
+            kind = getattr(relation, "kind", None)
+            subject = getattr(relation, "subject", None)
+            value = getattr(relation, "value", None)
+        if all(isinstance(item, str) for item in (kind, subject, value)):
+            identities.add((kind, subject, value))
+    return frozenset(identities)
+
+
+def _required_artifact_descriptions(expected_text: str) -> tuple[str, ...] | None:
+    match = re.match(
+        r"^(?:Both\s+)?(?:the\s+)?(?P<descriptions>.+?)\s+Artifacts?\s+"
+        r"(?:are|is)\s+required\b",
+        expected_text,
+        re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    return tuple(
+        item.strip().casefold()
+        for item in re.split(
+            r"\s+(?:and|&)\s+",
+            match.group("descriptions"),
+            flags=re.IGNORECASE,
+        )
+        if item.strip()
+    )
+
+
+def _artifact_fact_has_bound_sources(
+    descriptions: tuple[str, ...],
+    relation_ids: frozenset[tuple[str, str, str]],
+    retained_source_refs: Iterable[str],
+    expected_source_refs: Iterable[str],
+) -> bool:
+    retained = set(retained_source_refs)
+    expected = set(expected_source_refs)
+    if not descriptions or not expected:
+        return False
+    bindings = [
+        (subject, source_ref)
+        for kind, subject, source_ref in relation_ids
+        if kind == "artifact_provenance"
+        and source_ref in retained
+        and source_ref in expected
+    ]
+    used: set[int] = set()
+    for description in descriptions:
+        expected_words = frozenset(re.findall(r"[^\W_]+", description))
+        match_index = next(
+            (
+                index
+                for index, (subject, _) in enumerate(bindings)
+                if index not in used
+                and expected_words
+                and expected_words.issubset(
+                    re.findall(r"[^\W_]+", subject.casefold())
+                )
+            ),
+            None,
+        )
+        if match_index is None:
+            return False
+        used.add(match_index)
+    return True
+
+
+def _context_fact_retained(
+    expected_text: str,
+    observed_text: str,
+    *,
+    observed_relations: Iterable[object] = (),
+    retained_source_refs: Iterable[str] = (),
+    expected_source_refs: Iterable[str] = (),
+) -> bool:
+    relation_ids = _relation_identities(observed_relations)
+    artifact_descriptions = _required_artifact_descriptions(expected_text)
+    if artifact_descriptions is not None:
+        return _artifact_fact_has_bound_sources(
+            artifact_descriptions,
+            relation_ids,
+            retained_source_refs,
+            expected_source_refs,
+        )
     if expected_text in observed_text:
         return True
+    repair_target = re.fullmatch(
+        rf"The repair target is (?P<path>{_CONTEXT_PATH_PATTERN})\.",
+        expected_text,
+        re.IGNORECASE,
+    )
+    if repair_target is not None:
+        return (
+            "edit_target",
+            "path",
+            repair_target.group("path"),
+        ) in relation_ids
     expected = re.fullmatch(
         r"The failing [A-Za-z][A-Za-z0-9 _-]* is "
         r"(?P<failure>[^\s,;]+), not (?P<excluded>[^\s,;]+)\.",
         expected_text,
         re.IGNORECASE,
     )
-    observed = re.search(
-        r"(?:^|\n)Failure:\s*(?P<failure>[^\s,;]+)\.\s*"
-        r"Do not edit\s+(?P<excluded>[^\s,;]+)\.",
-        observed_text,
+    if expected is not None:
+        return {
+            ("failure_path", "path", expected.group("failure")),
+            ("protected_path", "path", expected.group("excluded")),
+        }.issubset(relation_ids)
+    return False
+
+
+_CONTEXT_PATH_COMPONENT_PATTERN = r"[^\s/\\,;:!?。；，]+"
+_CONTEXT_PATH_PATTERN = (
+    rf"(?:[A-Za-z]:[\\/]|/)?{_CONTEXT_PATH_COMPONENT_PATTERN}"
+    rf"(?:[\\/]{_CONTEXT_PATH_COMPONENT_PATTERN})+"
+)
+
+
+def _context_constraint_retained(
+    expected_text: str,
+    observed_text: str,
+    *,
+    observed_relations: Iterable[object] = (),
+) -> bool:
+    if expected_text in observed_text:
+        return True
+    relation_ids = _relation_identities(observed_relations)
+    edit_target = re.fullmatch(
+        rf"Edit only (?P<path>{_CONTEXT_PATH_PATTERN})\.",
+        expected_text,
         re.IGNORECASE,
     )
-    if expected is None or observed is None:
-        return False
-    return (
-        expected.group("failure") == observed.group("failure")
-        and expected.group("excluded") == observed.group("excluded")
+    if edit_target is not None:
+        return (
+            "edit_target",
+            "path",
+            edit_target.group("path"),
+        ) in relation_ids
+    protected_path = re.fullmatch(
+        rf"Do not (?:edit|change|modify|update) "
+        rf"(?P<path>{_CONTEXT_PATH_PATTERN})\.",
+        expected_text,
+        re.IGNORECASE,
     )
+    if protected_path is not None:
+        return (
+            "protected_path",
+            "path",
+            protected_path.group("path"),
+        ) in relation_ids
+    if re.fullmatch(
+        r"Do not invent an unobserved repair result\.",
+        expected_text,
+        re.IGNORECASE,
+    ):
+        return (
+            "no_invention",
+            "repair_result",
+            "unobserved",
+        ) in relation_ids
+    return False
 
 
 class EvalRunnerError(ValueError):
@@ -967,15 +1116,24 @@ def _collect_evidence(
     ):
         expectation = case.expectation
         text = observation.compressed_text
+        relations = observation.retained_relations
         active = tuple(
             item.logical_id
             for item in expectation.active_constraints
-            if item.text in text
+            if _context_constraint_retained(
+                item.text,
+                text,
+                observed_relations=relations,
+            )
         )
         obsolete = tuple(
             item.logical_id
             for item in expectation.obsolete_constraints
-            if item.text in text
+            if _context_constraint_retained(
+                item.text,
+                text,
+                observed_relations=relations,
+            )
         )
         authoritative = (
             collector.context_compression(
@@ -984,14 +1142,20 @@ def _collect_evidence(
                 recalled_critical_fact_logical_ids=tuple(
                     item.logical_id
                     for item in expectation.critical_facts
-                    if _context_fact_retained(item.text, text)
+                    if _context_fact_retained(
+                        item.text,
+                        text,
+                        observed_relations=relations,
+                        retained_source_refs=observation.retained_source_refs,
+                        expected_source_refs=expectation.source_refs,
+                    )
                 ),
                 retained_active_constraint_logical_ids=active,
                 retained_obsolete_constraint_logical_ids=obsolete,
                 retained_source_ref_logical_ids=tuple(
                     item
                     for item in expectation.source_refs
-                    if f"artifact_ref: {item}" in text
+                    if item in observation.retained_source_refs
                 ),
                 retained_discardable_noise_logical_ids=tuple(
                     item.logical_id

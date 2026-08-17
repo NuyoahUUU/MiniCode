@@ -502,8 +502,82 @@ def test_context_fact_match_accepts_compact_full_path_relationship():
         "The failing config is services/web/config.py, not tools/config.py."
     )
     observed = "Failure: services/web/config.py. Do not edit tools/config.py."
+    relations = (
+        {
+            "kind": "failure_path",
+            "subject": "path",
+            "value": "services/web/config.py",
+        },
+        {
+            "kind": "protected_path",
+            "subject": "path",
+            "value": "tools/config.py",
+        },
+    )
 
-    assert _context_fact_retained(expected, observed) is True
+    assert _context_fact_retained(
+        expected,
+        observed,
+        observed_relations=relations,
+    ) is True
+
+
+@pytest.mark.parametrize(
+    "observed",
+    [
+        "The failing file is services/web/config.py; avoid editing tools/config.py.",
+        "Failure detected in services/web/config.py; keep tools/config.py unchanged.",
+        "Failure: services/web/config.py. Do not change tools/config.py.",
+    ],
+)
+def test_context_fact_match_accepts_structured_path_relationship_paraphrases(
+    observed,
+):
+    expected = (
+        "The failing config is services/web/config.py, not tools/config.py."
+    )
+    relations = (
+        {
+            "kind": "failure_path",
+            "subject": "path",
+            "value": "services/web/config.py",
+        },
+        {
+            "kind": "protected_path",
+            "subject": "path",
+            "value": "tools/config.py",
+        },
+    )
+
+    assert _context_fact_retained(
+        expected,
+        observed,
+        observed_relations=relations,
+    ) is True
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/app/config.py",
+        "项目/服务/config.py",
+        r"C:\repo\app\config.py",
+    ],
+)
+def test_context_repair_target_fact_accepts_cross_platform_full_path_relation(path):
+    relations = (
+        {
+            "kind": "edit_target",
+            "subject": "path",
+            "value": path,
+        },
+    )
+
+    assert _context_fact_retained(
+        f"The repair target is {path}.",
+        "",
+        observed_relations=relations,
+    ) is True
 
 
 @pytest.mark.parametrize(
@@ -521,3 +595,28 @@ def test_context_fact_match_rejects_wrong_or_incomplete_path_relationship(observ
     )
 
     assert _context_fact_retained(expected, observed) is False
+
+
+def test_artifact_fact_match_rejects_case_wide_refs_without_fact_bindings():
+    expected = "Both the test log and diff Artifact are required for review."
+    retained_refs = ("artifact-test-log", "artifact-patch-diff")
+    unrelated_relations = (
+        {
+            "kind": "artifact_provenance",
+            "subject": "coverage report",
+            "value": "artifact-test-log",
+        },
+        {
+            "kind": "artifact_provenance",
+            "subject": "release notes",
+            "value": "artifact-patch-diff",
+        },
+    )
+
+    assert _context_fact_retained(
+        expected,
+        "See coverage report Artifact.\nSee release notes Artifact.",
+        observed_relations=unrelated_relations,
+        retained_source_refs=retained_refs,
+        expected_source_refs=retained_refs,
+    ) is False

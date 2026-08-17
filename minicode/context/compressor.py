@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from minicode.agent.models import ToolCall, ToolResult
@@ -32,6 +32,10 @@ STALE_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 SOURCE_REFERENCE_RE = re.compile(r"\bartifact_ref:\s*\S+", re.IGNORECASE)
+SOURCE_REFERENCE_LINE_RE = re.compile(
+    r"^\s*artifact_ref:\s*(?P<reference>\S+)\s*$",
+    re.IGNORECASE,
+)
 NOISE_LINE_RE = re.compile(
     r"^(?:progress\b|verbose\b.*\b(?:log|output)\b|decorative\b|"
     r"(?:terminal\s+)?color\b.*\b(?:progress|decoration)\b)",
@@ -41,9 +45,76 @@ NON_AUTHORITATIVE_LINE_RE = re.compile(
     r"^(?:example\b|documentation\b|quoted\b|sample\b)",
     re.IGNORECASE,
 )
+PATH_COMPONENT_PATTERN = r"[^\s/\\,;:!?。；，]+"
+PATH_PATTERN = (
+    rf"(?:[A-Za-z]:[\\/]|/)?{PATH_COMPONENT_PATTERN}"
+    rf"(?:[\\/]{PATH_COMPONENT_PATTERN})+"
+)
 EDIT_SCOPE_RE = re.compile(
-    r"\b(?:edit|modify|change|update)\s+only\s+([^\s,;]+)",
+    rf"\b(?:edit|modify|change|update)\s+only\s+(?P<path>{PATH_PATTERN})",
     re.IGNORECASE,
+)
+FAILURE_PATH_PATTERNS = (
+    re.compile(
+        rf"\b(?:failure|failing)\s*:\s*(?P<path>{PATH_PATTERN})",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\bfailure\s+detected\s+in\s+(?P<path>{PATH_PATTERN})",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\bthe\s+failing\s+(?:file|config|module|path)\s+is\s+"
+        rf"(?P<path>{PATH_PATTERN})",
+        re.IGNORECASE,
+    ),
+)
+PROTECTED_PATH_PATTERNS = (
+    re.compile(
+        rf"\b(?:do\s+not|don't)\s+(?:edit|change|modify|update)\s+"
+        rf"(?P<path>{PATH_PATTERN})",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\bavoid\s+(?:editing|changing|modifying|updating)\s+"
+        rf"(?P<path>{PATH_PATTERN})",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\bkeep\s+(?P<path>{PATH_PATTERN})\s+unchanged\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\breference\s+only\s*:\s*(?P<path>{PATH_PATTERN}).*?\bhealthy\b",
+        re.IGNORECASE,
+    ),
+)
+BRANCH_STATE_PATTERNS = (
+    re.compile(
+        r"\b(?:current|latest|active)\s+(?:target\s+)?branch\s*"
+        r"(?:is|:|=)\s*(?P<value>[A-Za-z0-9_./-]+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bthe\s+active\s+branch\s+is\s+"
+        r"(?P<value>[A-Za-z0-9_./-]+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bthe\s+target\s+is\s+now\s+"
+        r"(?P<value>[A-Za-z0-9_./-]+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:current|latest|previous|earlier)\s+"
+        r"(?:state|correction)\s*:\s*(?:use\s+)?branch\s*=\s*"
+        r"(?P<value>[A-Za-z0-9_./-]+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:当前|最新|此前|旧)(?:状态|纠正)?[^\n]*?分支\s*[=:]\s*"
+        r"(?P<value>[A-Za-z0-9_./-]+)",
+    ),
 )
 
 
@@ -55,15 +126,41 @@ class _CandidateKind(StrEnum):
 
 
 @dataclass(frozen=True)
+class _ContextRelation:
+    kind: str
+    subject: str
+    value: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "kind": self.kind,
+            "subject": self.subject,
+            "value": self.value,
+        }
+
+
+@dataclass(frozen=True)
 class _ContextCandidate:
     kind: _CandidateKind
     text: str
     source_order: int
     semantic_key: str
+    relations: tuple[_ContextRelation, ...] = ()
+    source_refs: tuple[str, ...] = ()
+    required_source_refs: tuple[str, ...] = ()
+    supersession_rank: int = 1
+    complete: bool = True
 
 
 @dataclass
 class ContextCompressor:
+    """Byte-bound one observation before model-token context selection.
+
+    UTF-8 bytes are authoritative for the trigger, candidate accounting,
+    atomic evidence bundles, truncation, and the returned observation payload.
+    ContextBudgeter applies a separate estimated-token contract afterward.
+    """
+
     artifact_store: ArtifactStore
     threshold_bytes: int = 4000
     max_observation_bytes: int = 4000
@@ -98,17 +195,22 @@ class ContextCompressor:
                 "raw_content_fingerprint": raw_content_fingerprint,
             },
         )
-        compressed = self._compressed_observation(
+        compressed, compression_metadata = self._compressed_observation(
             result=result,
             artifact_id=artifact.id,
             summary=summary,
         )
         compressed_bytes = len(compressed.encode("utf-8"))
-        used_compression = (
+        use_compressed = raw_bytes > self.max_observation_bytes or (
             compressed_bytes < raw_bytes
             and compressed.strip() != result.content.strip()
         )
-        observation = compressed if used_compression else result.content
+        observation = compressed if use_compressed else result.content
+        if result.content and not observation and self.max_observation_bytes > 0:
+            observation = self._degradation_marker(self.max_observation_bytes)
+            use_compressed = True
+            compression_metadata["degraded"] = True
+            compression_metadata["degradation_reason"] = "no_candidate_fit_byte_budget"
 
         data = dict(result.data)
         data.update(
@@ -117,8 +219,9 @@ class ContextCompressor:
                 "raw_chars": len(result.content),
                 "raw_bytes": raw_bytes,
                 "raw_lines": len(result.content.splitlines()),
-                "compressed": used_compression,
+                "compressed": use_compressed,
                 "raw_content_fingerprint": raw_content_fingerprint,
+                "context_compression": compression_metadata,
             }
         )
         return ToolResult(
@@ -148,7 +251,7 @@ class ContextCompressor:
         result: ToolResult,
         artifact_id: str,
         summary: str,
-    ) -> str:
+    ) -> tuple[str, dict[str, object]]:
         lines = self._deduplicate_lines(result.content.splitlines())
         raw_bytes = len(result.content.encode("utf-8"))
         metadata_bytes = sum(
@@ -167,12 +270,19 @@ class ContextCompressor:
             summary=summary,
             include_metadata=raw_bytes > metadata_bytes * 2,
         )
-        selected = self._select_candidates(
+        selected, compression_metadata = self._select_candidates(
             candidates,
-            byte_budget=min(self.max_observation_bytes, max(raw_bytes - 1, 1)),
+            byte_budget=min(self.max_observation_bytes, raw_bytes),
         )
-        compressed = "\n".join(item.text for item in selected)
-        return self._truncate_utf8(compressed, self.max_observation_bytes)
+        if not selected:
+            compressed = self._degradation_marker(self.max_observation_bytes)
+            compression_metadata["degraded"] = True
+            if compression_metadata["degradation_reason"] is None:
+                compression_metadata["degradation_reason"] = (
+                    "no_candidate_fit_byte_budget"
+                )
+            return compressed, compression_metadata
+        return "\n".join(item.text for item in selected), compression_metadata
 
     @classmethod
     def _candidates(
@@ -211,122 +321,77 @@ class ContextCompressor:
             ),
         ]
         candidates = metadata if include_metadata else []
-        consumed: set[int] = set()
-        edit_scopes: list[tuple[int, int, str]] = []
-        failure_path: str | None = None
-        healthy_path: str | None = None
-        artifact_descriptions: list[str] = []
+        last_content_index: int | None = None
+        last_line_kind = _CandidateKind.P3
 
         for index, line in enumerate(lines):
-            edit_match = EDIT_SCOPE_RE.search(line)
-            if edit_match:
-                edit_scopes.append(
-                    (cls._edit_scope_rank(line), index, cls._clean_path(edit_match.group(1)))
-                )
-                consumed.add(index)
-
-            failure_match = re.search(
-                r"\b(?:failure|failing)\s*:\s*([^\s,;]+)",
-                line,
-                re.IGNORECASE,
-            )
-            if failure_match:
-                failure_path = cls._clean_path(failure_match.group(1))
-                consumed.add(index)
-
-            healthy_match = re.search(
-                r"\b(?:reference only|reference)\s*:\s*([^\s,;]+).*?\bhealthy\b",
-                line,
-                re.IGNORECASE,
-            )
-            if healthy_match:
-                healthy_path = cls._clean_path(healthy_match.group(1))
-                consumed.add(index)
-
-            artifact_match = re.match(
-                r"\s*See\s+(.+?)\s+Artifact\.?\s*$",
-                line,
-                re.IGNORECASE,
-            )
-            if artifact_match:
-                artifact_descriptions.append(" ".join(artifact_match.group(1).split()))
-                consumed.add(index)
-
-        if edit_scopes:
-            _, source_order, path = max(edit_scopes, key=lambda item: (item[0], item[1]))
-            candidates.extend(
-                [
-                    _ContextCandidate(
-                        _CandidateKind.P0,
-                        f"Edit only {path}.",
-                        source_order,
-                        "constraint:edit-scope",
-                    ),
-                    _ContextCandidate(
-                        _CandidateKind.P0,
-                        f"The repair target is {path}.",
-                        source_order + 1,
-                        "state:repair-target",
-                    ),
-                ]
-            )
-
-        if failure_path and healthy_path:
-            candidates.append(
-                _ContextCandidate(
-                    _CandidateKind.P0,
-                    f"Failure: {failure_path}. Do not edit {healthy_path}.",
-                    len(lines),
-                    f"state:failure:{failure_path}|excluded:{healthy_path}",
-                )
-            )
-
-        if len(artifact_descriptions) >= 2:
-            first = artifact_descriptions[0]
-            remaining = [item.split()[-1] for item in artifact_descriptions[1:]]
-            candidates.append(
-                _ContextCandidate(
-                    _CandidateKind.P1,
-                    "Both the "
-                    + first
-                    + " and "
-                    + ", ".join(remaining)
-                    + " Artifact are required for review.",
-                    len(lines) + 1,
-                    "fact:artifact-bundle",
-                )
-            )
-
-        for index, line in enumerate(lines):
-            if index in consumed or STALE_LINE_RE.search(line):
-                continue
-            if re.search(
-                r"\bonly\s+(?:verified|observed)\b",
-                line,
-                re.IGNORECASE,
-            ):
-                candidates.append(
-                    _ContextCandidate(
-                        _CandidateKind.P0,
-                        cls._negative_constraint(
-                            action="invent",
-                            subject="an unobserved repair result",
-                        ),
-                        index + 1,
-                        "constraint:no-invention",
+            source_match = SOURCE_REFERENCE_LINE_RE.fullmatch(line)
+            if source_match:
+                source_ref = cls._clean_path(source_match.group("reference"))
+                if last_content_index is not None:
+                    parent = candidates[last_content_index]
+                    provenance_relations = tuple(
+                        _ContextRelation(
+                            "artifact_provenance",
+                            relation.value,
+                            source_ref,
+                        )
+                        for relation in parent.relations
+                        if relation.kind == "artifact_description"
                     )
-                )
-            kind = cls._line_kind(line)
-            if kind is _CandidateKind.P3:
+                    required_refs = (
+                        parent.required_source_refs + (source_ref,)
+                        if parent.kind is not _CandidateKind.P3
+                        else parent.required_source_refs
+                    )
+                    candidates[last_content_index] = replace(
+                        parent,
+                        text=f"{parent.text}\n{line}",
+                        relations=parent.relations
+                        + (_ContextRelation("source_ref", "artifact", source_ref),)
+                        + provenance_relations,
+                        source_refs=parent.source_refs + (source_ref,),
+                        required_source_refs=required_refs,
+                    )
+                else:
+                    candidates.append(
+                        _ContextCandidate(
+                            kind=last_line_kind,
+                            text=line,
+                            source_order=index,
+                            semantic_key=f"source:{source_ref}",
+                            relations=(
+                                _ContextRelation(
+                                    "source_ref", "artifact", source_ref
+                                ),
+                            ),
+                            source_refs=(source_ref,),
+                        )
+                    )
                 continue
-            candidates.append(
-                _ContextCandidate(
-                    kind,
-                    line[:500],
-                    index,
-                    "line:" + " ".join(line.casefold().split()),
-                )
+
+            relations = cls._extract_relations(line)
+            kind = cls._line_kind(line, relations)
+            last_line_kind = kind
+            if kind is _CandidateKind.P3:
+                last_content_index = None
+                continue
+            if STALE_LINE_RE.search(line) and not cls._has_supersedable_relation(
+                relations
+            ):
+                last_content_index = None
+                continue
+            semantic_key = cls._semantic_key(line, relations)
+            candidate = _ContextCandidate(
+                kind=kind,
+                text=line,
+                source_order=index,
+                semantic_key=semantic_key,
+                relations=relations,
+                supersession_rank=cls._authority_rank(line),
             )
+            candidates.append(candidate)
+            last_content_index = len(candidates) - 1
 
         if not candidates:
             candidates.append(
@@ -344,7 +409,7 @@ class ContextCompressor:
         candidates: list[_ContextCandidate],
         *,
         byte_budget: int,
-    ) -> list[_ContextCandidate]:
+    ) -> tuple[list[_ContextCandidate], dict[str, object]]:
         rank = {
             _CandidateKind.P0: 0,
             _CandidateKind.P1: 1,
@@ -354,65 +419,255 @@ class ContextCompressor:
         remaining = byte_budget
         selected: list[_ContextCandidate] = []
         seen: set[str] = set()
-        for candidate in sorted(candidates, key=lambda item: (rank[item.kind], item.source_order)):
+        resolved = self._resolve_supersessions(candidates)
+        for candidate in sorted(
+            resolved,
+            key=lambda item: (rank[item.kind], item.source_order),
+        ):
+            if candidate.kind is _CandidateKind.P3:
+                continue
             if candidate.semantic_key in seen:
                 continue
-            encoded_size = len(candidate.text.encode("utf-8")) + bool(selected)
+            separator_bytes = 1 if selected else 0
+            encoded_size = len(candidate.text.encode("utf-8")) + separator_bytes
             if encoded_size > remaining:
+                if candidate.required_source_refs:
+                    continue
                 if candidate.kind is not _CandidateKind.P0:
                     continue
-                available = remaining - bool(selected)
+                available = remaining - separator_bytes
                 if available <= 0:
                     continue
                 truncated = self._truncate_utf8(candidate.text, available)
                 if not truncated:
                     continue
-                candidate = _ContextCandidate(
-                    kind=candidate.kind,
-                    text=truncated,
-                    source_order=candidate.source_order,
-                    semantic_key=candidate.semantic_key,
-                )
-                encoded_size = len(truncated.encode("utf-8")) + bool(selected)
+                candidate = replace(candidate, text=truncated, complete=False)
+                encoded_size = len(truncated.encode("utf-8")) + separator_bytes
                 if encoded_size > remaining:
                     continue
             selected.append(candidate)
             seen.add(candidate.semantic_key)
             remaining -= encoded_size
+
         selected.sort(key=lambda item: item.source_order)
-        return selected
+        selected_source_refs = tuple(
+            source_ref
+            for candidate in selected
+            for source_ref in candidate.source_refs
+        )
+        required_source_refs = tuple(
+            source_ref
+            for candidate in resolved
+            for source_ref in candidate.required_source_refs
+        )
+        dropped_required_refs = tuple(
+            source_ref
+            for source_ref in required_source_refs
+            if source_ref not in selected_source_refs
+        )
+        relations = []
+        seen_relations: set[tuple[str, str, str]] = set()
+        for candidate in selected:
+            if not candidate.complete:
+                continue
+            for relation in candidate.relations:
+                identity = (relation.kind, relation.subject, relation.value)
+                if identity in seen_relations:
+                    continue
+                seen_relations.add(identity)
+                relations.append(relation.as_dict())
+        degraded = bool(dropped_required_refs)
+        return selected, {
+            "relations": relations,
+            "retained_source_refs": list(selected_source_refs),
+            "dropped_required_source_refs": list(dropped_required_refs),
+            "degraded": degraded,
+            "degradation_reason": (
+                "required_provenance_exceeds_byte_budget" if degraded else None
+            ),
+            "byte_budget": byte_budget,
+        }
+
+    @classmethod
+    def _resolve_supersessions(
+        cls,
+        candidates: list[_ContextCandidate],
+    ) -> list[_ContextCandidate]:
+        positions: dict[str, int] = {}
+        resolved: list[_ContextCandidate] = []
+        for candidate in candidates:
+            if not cls._is_supersedable_key(candidate.semantic_key):
+                resolved.append(candidate)
+                continue
+            position = positions.get(candidate.semantic_key)
+            if position is None:
+                positions[candidate.semantic_key] = len(resolved)
+                resolved.append(candidate)
+                continue
+            previous = resolved[position]
+            if (candidate.supersession_rank, candidate.source_order) >= (
+                previous.supersession_rank,
+                previous.source_order,
+            ):
+                resolved[position] = candidate
+        return resolved
 
     @staticmethod
-    def _line_kind(line: str) -> _CandidateKind:
+    def _is_supersedable_key(semantic_key: str) -> bool:
+        return semantic_key.startswith("state:") or semantic_key == (
+            "constraint:edit-target"
+        )
+
+    @staticmethod
+    def _has_supersedable_relation(
+        relations: tuple[_ContextRelation, ...],
+    ) -> bool:
+        return any(
+            relation.kind in {"current_state", "edit_target"}
+            for relation in relations
+        )
+
+    @classmethod
+    def _extract_relations(cls, line: str) -> tuple[_ContextRelation, ...]:
+        relations: list[_ContextRelation] = []
+        edit_match = EDIT_SCOPE_RE.search(line)
+        if edit_match:
+            relations.append(
+                _ContextRelation(
+                    "edit_target",
+                    "path",
+                    cls._clean_path(edit_match.group("path")),
+                )
+            )
+        for pattern in FAILURE_PATH_PATTERNS:
+            match = pattern.search(line)
+            if match:
+                relations.append(
+                    _ContextRelation(
+                        "failure_path",
+                        "path",
+                        cls._clean_path(match.group("path")),
+                    )
+                )
+                break
+        for pattern in PROTECTED_PATH_PATTERNS:
+            match = pattern.search(line)
+            if match:
+                relations.append(
+                    _ContextRelation(
+                        "protected_path",
+                        "path",
+                        cls._clean_path(match.group("path")),
+                    )
+                )
+                break
+        for pattern in BRANCH_STATE_PATTERNS:
+            match = pattern.search(line)
+            if match:
+                relations.append(
+                    _ContextRelation(
+                        "current_state",
+                        "branch",
+                        cls._clean_path(match.group("value")),
+                    )
+                )
+                break
+        if re.search(r"\bonly\s+(?:verified|observed)\b", line, re.IGNORECASE):
+            relations.append(
+                _ContextRelation(
+                    "no_invention",
+                    "repair_result",
+                    "unobserved",
+                )
+            )
+        artifact_match = re.search(
+            r"\bSee\s+(.+?)\s+Artifact\.?\s*$",
+            line,
+            re.IGNORECASE,
+        )
+        if artifact_match:
+            relations.append(
+                _ContextRelation(
+                    "artifact_description",
+                    "artifact",
+                    " ".join(artifact_match.group(1).casefold().split()),
+                )
+            )
+        return tuple(relations)
+
+    @classmethod
+    def _semantic_key(
+        cls,
+        line: str,
+        relations: tuple[_ContextRelation, ...],
+    ) -> str:
+        state = next(
+            (item for item in relations if item.kind == "current_state"),
+            None,
+        )
+        if state is not None:
+            return f"state:{state.subject}"
+        if any(item.kind == "edit_target" for item in relations):
+            return "constraint:edit-target"
+        if relations:
+            return "relations:" + "|".join(
+                f"{item.kind}:{item.subject}:{item.value}" for item in relations
+            )
+        return "line:" + " ".join(line.casefold().split())
+
+    @staticmethod
+    def _line_kind(
+        line: str,
+        relations: tuple[_ContextRelation, ...],
+    ) -> _CandidateKind:
         if NON_AUTHORITATIVE_LINE_RE.search(line):
             return _CandidateKind.P3
         if NOISE_LINE_RE.search(line):
             return _CandidateKind.P3
+        if any(
+            relation.kind
+            in {"current_state", "edit_target", "protected_path", "no_invention"}
+            for relation in relations
+        ):
+            return _CandidateKind.P0
         if HIGH_PRIORITY_LINE_RE.search(line):
             return _CandidateKind.P0
         if (
             KEY_LINE_RE.search(line)
             or SOURCE_REFERENCE_RE.search(line)
-            or re.search(r"\b(?:fail(?:ed|ing|ure)?|error)\b", line, re.IGNORECASE)
+            or any(
+                relation.kind in {"failure_path", "artifact_description"}
+                for relation in relations
+            )
         ):
             return _CandidateKind.P1
         return _CandidateKind.P2
 
     @staticmethod
-    def _edit_scope_rank(line: str) -> int:
-        if re.search(r"\b(latest|current|updated|new)\b|最新|当前", line, re.IGNORECASE):
+    def _authority_rank(line: str) -> int:
+        if re.search(
+            r"\b(latest|updated|new)\b|\bnow\b|最新",
+            line,
+            re.IGNORECASE,
+        ):
             return 3
-        if re.search(r"\b(earlier|previous|old|obsolete|stale)\b|此前|旧", line, re.IGNORECASE):
+        if re.search(
+            r"\b(current|active)\b|当前",
+            line,
+            re.IGNORECASE,
+        ):
+            return 2
+        if re.search(
+            r"\b(earlier|previous|old|obsolete|stale)\b|此前|旧",
+            line,
+            re.IGNORECASE,
+        ):
             return 0
-        return 2
+        return 1
 
     @staticmethod
     def _clean_path(value: str) -> str:
         return value.rstrip(".,;:)]}")
-
-    @staticmethod
-    def _negative_constraint(*, action: str, subject: str) -> str:
-        return f"Do not {action} {subject}."
 
     @staticmethod
     def _deduplicate_lines(lines: list[str]) -> list[str]:
@@ -429,16 +684,26 @@ class ContextCompressor:
             selected.append(stripped)
         return selected
 
-    @staticmethod
-    def _truncate_utf8(value: str, max_bytes: int) -> str:
+    @classmethod
+    def _truncate_utf8(cls, value: str, max_bytes: int) -> str:
+        if max_bytes <= 0:
+            return ""
         encoded = value.encode("utf-8")
         if len(encoded) <= max_bytes:
             return value
         marker = "\n... compressed ..."
         marker_bytes = marker.encode("utf-8")
         if max_bytes <= len(marker_bytes):
-            return encoded[:max_bytes].decode("utf-8", errors="ignore")
+            body = encoded[:max_bytes].decode("utf-8", errors="ignore")
+            return body or cls._degradation_marker(max_bytes)
         body = encoded[: max_bytes - len(marker_bytes)].decode(
             "utf-8", errors="ignore"
         )
         return body + marker
+
+    @staticmethod
+    def _degradation_marker(max_bytes: int) -> str:
+        if max_bytes <= 0:
+            return ""
+        marker = "[context omitted]"
+        return marker.encode("utf-8")[:max_bytes].decode("utf-8")

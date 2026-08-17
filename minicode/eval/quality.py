@@ -34,6 +34,7 @@ class ContextQualityFailureCode(StrEnum):
     STATE_LOSS = "CTX_STATE_LOSS"
     STALE_STATE_RETENTION = "CTX_STALE_STATE_RETENTION"
     NOISE_RETENTION = "CTX_NOISE_RETENTION"
+    SOURCE_REFERENCE_LOSS = "CTX_SOURCE_REFERENCE_LOSS"
 
 
 class MemoryQualityFailureCode(StrEnum):
@@ -106,6 +107,7 @@ def assess_context_quality(
     fact_total = fact_recalled = constraint_total = constraint_retained = 0
     state_total = state_retained = 0
     stale_total = stale_rejected = noise_total = noise_rejected = 0
+    source_total = source_retained = 0
     for case, result in zip(dataset.cases, results, strict=True):
         if not isinstance(case, ContextCompressionEvalCase):
             raise ValueError("Context quality received a different case kind.")
@@ -128,6 +130,8 @@ def assess_context_quality(
         noise_rejected += len(case.expectation.discardable_noise) - len(
             evidence.retained_discardable_noise_logical_ids
         )
+        source_total += len(case.expectation.source_refs)
+        source_retained += len(evidence.retained_source_ref_logical_ids)
 
     codes: list[ContextQualityFailureCode] = []
     if expansion_count:
@@ -142,6 +146,8 @@ def assess_context_quality(
         codes.append(ContextQualityFailureCode.STALE_STATE_RETENTION)
     if noise_rejected < noise_total:
         codes.append(ContextQualityFailureCode.NOISE_RETENTION)
+    if source_retained < source_total:
+        codes.append(ContextQualityFailureCode.SOURCE_REFERENCE_LOSS)
     return ContextQualityBaseline(
         input_utf8_bytes=input_bytes,
         output_utf8_bytes=output_bytes,

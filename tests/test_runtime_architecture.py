@@ -355,6 +355,29 @@ def test_budget_counts_system_tool_schemas_and_output_reserve():
     assert resolved.usage.total_tokens <= 128
 
 
+def test_context_budgeter_keeps_estimated_token_contract_for_utf8_text():
+    content = "界🙂，mixed" * 8
+    observation = ContextSection.create(
+        type=ContextSectionType.OBSERVATION,
+        source="tool:read_file",
+        content=content,
+        priority=60,
+        pinned=False,
+        authority=ContextAuthority.RUNTIME_OBSERVATION,
+    )
+
+    resolved = ContextBudgeter(max_tokens=observation.estimated_tokens).resolve(
+        [observation]
+    )
+
+    assert observation.estimated_tokens == (len(content) + 3) // 4
+    assert observation.estimated_tokens != (
+        len(content.encode("utf-8")) + 3
+    ) // 4
+    assert resolved.sections[0].content == content
+    assert resolved.sections[0].content.encode("utf-8").decode("utf-8") == content
+
+
 def test_legacy_llm_is_reached_by_one_way_canonical_bridge():
     llm = LegacyLLM()
     request = ModelRequest(

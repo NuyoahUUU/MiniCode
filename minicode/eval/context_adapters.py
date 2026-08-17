@@ -103,6 +103,13 @@ class ArtifactRehydrationAdapterObservation:
 
 
 @dataclass(frozen=True)
+class ContextSemanticRelationObservation:
+    kind: str
+    subject: str
+    value: str
+
+
+@dataclass(frozen=True)
 class ContextCompressionAdapterObservation:
     adapter_id: EvalAdapterId
     full_context_bytes: int
@@ -111,6 +118,10 @@ class ContextCompressionAdapterObservation:
     compressor_artifact_created: bool
     resolver_candidate_count: int
     budget_selected_section_count: int
+    retained_relations: tuple[ContextSemanticRelationObservation, ...]
+    retained_source_refs: tuple[str, ...]
+    dropped_required_source_refs: tuple[str, ...]
+    degraded: bool
 
 
 @dataclass(frozen=True)
@@ -260,6 +271,18 @@ class ContextCompressionAdapter:
             if item.type is ContextSectionType.OBSERVATION
         )
         observed_text = "\n".join(observation_sections)
+        compression_metadata = compressed.data.get("context_compression", {})
+        raw_relations = compression_metadata.get("relations", [])
+        retained_relations = tuple(
+            ContextSemanticRelationObservation(
+                kind=str(item["kind"]),
+                subject=str(item["subject"]),
+                value=str(item["value"]),
+            )
+            for item in raw_relations
+            if isinstance(item, dict)
+            and {"kind", "subject", "value"}.issubset(item)
+        )
         return ContextCompressionAdapterObservation(
             adapter_id=self.adapter_id,
             full_context_bytes=len(full_text.encode("utf-8")),
@@ -274,6 +297,18 @@ class ContextCompressionAdapter:
             ),
             resolver_candidate_count=len(candidates.sections),
             budget_selected_section_count=len(resolved.sections),
+            retained_relations=retained_relations,
+            retained_source_refs=tuple(
+                str(item)
+                for item in compression_metadata.get("retained_source_refs", [])
+            ),
+            dropped_required_source_refs=tuple(
+                str(item)
+                for item in compression_metadata.get(
+                    "dropped_required_source_refs", []
+                )
+            ),
+            degraded=bool(compression_metadata.get("degraded", False)),
         )
 
 

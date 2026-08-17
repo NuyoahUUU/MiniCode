@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from minicode.eval import (
+    ContextQualityBaseline,
     ContextQualityFailureCode,
     EvalRunner,
     MemoryQualityFailureCode,
@@ -25,7 +26,7 @@ def test_context_quality_assessment_tracks_the_completed_benchmark():
     baseline = assess_context_quality(dataset, EvalRunner().run_suite(dataset))
 
     assert baseline.input_utf8_bytes == 3073
-    assert baseline.output_utf8_bytes == 1082
+    assert baseline.output_utf8_bytes == 1011
     assert baseline.expansion_failures.model_dump() == {
         "numerator": 0,
         "denominator": 8,
@@ -84,6 +85,59 @@ def test_context_failure_taxonomy_is_complete_and_stable():
         "CTX_STATE_LOSS",
         "CTX_STALE_STATE_RETENTION",
         "CTX_NOISE_RETENTION",
+        "CTX_SOURCE_REFERENCE_LOSS",
+    )
+
+
+def test_context_quality_reports_required_source_reference_loss():
+    dataset = _dataset("context-compression-v1")
+    results = list(EvalRunner().run_suite(dataset))
+    case_index = next(
+        index
+        for index, case in enumerate(dataset.cases)
+        if case.expectation.source_refs
+    )
+    result = results[case_index]
+    assert result.evidence is not None
+    authoritative = list(result.evidence.authoritative)
+    evidence_index = next(
+        index
+        for index, item in enumerate(authoritative)
+        if item.evidence is not None
+        and item.evidence.evidence_kind == "CONTEXT_COMPRESSION"
+    )
+    evidence_result = authoritative[evidence_index]
+    assert evidence_result.evidence is not None
+    authoritative[evidence_index] = evidence_result.model_copy(
+        update={
+            "evidence": evidence_result.evidence.model_copy(
+                update={"retained_source_ref_logical_ids": ()}
+            )
+        }
+    )
+    results[case_index] = result.model_copy(
+        update={
+            "evidence": result.evidence.model_copy(
+                update={"authoritative": tuple(authoritative)}
+            )
+        }
+    )
+
+    observed = assess_context_quality(dataset, tuple(results))
+
+    assert ContextQualityFailureCode.SOURCE_REFERENCE_LOSS in observed.failure_codes
+
+
+def test_context_quality_additive_failure_code_keeps_old_payloads_readable():
+    dataset = _dataset("context-compression-v1")
+    current = assess_context_quality(dataset, EvalRunner().run_suite(dataset))
+    legacy_payload = current.model_dump(mode="json")
+    legacy_payload["failure_codes"] = ["CTX_REQUIRED_FACT_LOSS"]
+
+    decoded = ContextQualityBaseline.model_validate(legacy_payload)
+
+    assert decoded.failure_codes == (
+        ContextQualityFailureCode.REQUIRED_FACT_LOSS,
     )
 
 

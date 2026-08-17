@@ -14,6 +14,13 @@ class ContextBudgetExceededError(ValueError):
 
 
 class ContextBudgeter:
+    """Select model context under an estimated-token budget.
+
+    Observation payloads have already been UTF-8 byte-bounded by
+    ContextCompressor. This layer may preserve or shorten their valid Unicode
+    text, but max_tokens is not a second byte cap.
+    """
+
     def __init__(self, max_tokens: int = 4_000) -> None:
         if max_tokens < 1:
             raise ValueError("max_tokens must be positive")
