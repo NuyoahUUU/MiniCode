@@ -378,6 +378,26 @@ def test_context_budgeter_keeps_estimated_token_contract_for_utf8_text():
     assert resolved.sections[0].content.encode("utf-8").decode("utf-8") == content
 
 
+def test_context_budgeter_truncation_marker_stays_within_tiny_token_cap():
+    observation = ContextSection.create(
+        type=ContextSectionType.OBSERVATION,
+        source="tool:read_file",
+        content="abcdefgh",
+        priority=60,
+        pinned=False,
+        authority=ContextAuthority.RUNTIME_OBSERVATION,
+        minimum_reserve_tokens=1,
+    )
+
+    resolved = ContextBudgeter(max_tokens=1).resolve([observation])
+
+    assert len(resolved.sections) == 1
+    assert resolved.sections[0].provenance["budget_truncated"] is True
+    assert resolved.sections[0].estimated_tokens <= 1
+    assert resolved.usage.total_tokens <= 1
+    assert observation.content_hash in resolved.dropped_content_hashes
+
+
 def test_legacy_llm_is_reached_by_one_way_canonical_bridge():
     llm = LegacyLLM()
     request = ModelRequest(

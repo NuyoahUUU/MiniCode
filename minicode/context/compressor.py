@@ -51,7 +51,8 @@ PATH_PATTERN = (
     rf"(?:[\\/]{PATH_COMPONENT_PATTERN})+"
 )
 EDIT_SCOPE_RE = re.compile(
-    rf"\b(?:edit|modify|change|update)\s+only\s+(?P<path>{PATH_PATTERN})",
+    rf"\b(?:(?:edit|modify|change|update)\s+only|"
+    rf"only\s+(?:edit|modify|change|update))\s+(?P<path>{PATH_PATTERN})",
     re.IGNORECASE,
 )
 FAILURE_PATH_PATTERNS = (
@@ -114,6 +115,10 @@ BRANCH_STATE_PATTERNS = (
     re.compile(
         r"(?:当前|最新|此前|旧)(?:状态|纠正)?[^\n]*?分支\s*[=:]\s*"
         r"(?P<value>[A-Za-z0-9_./-]+)",
+    ),
+    re.compile(
+        r"\bbranch\s*=\s*(?P<value>[A-Za-z0-9_./-]+)",
+        re.IGNORECASE,
     ),
 )
 
@@ -476,15 +481,22 @@ class ContextCompressor:
                     continue
                 seen_relations.add(identity)
                 relations.append(relation.as_dict())
-        degraded = bool(dropped_required_refs)
+        authoritative_candidate_truncated = any(
+            candidate.kind is _CandidateKind.P0 and not candidate.complete
+            for candidate in selected
+        )
+        degraded = bool(dropped_required_refs) or authoritative_candidate_truncated
+        degradation_reason = None
+        if dropped_required_refs:
+            degradation_reason = "required_provenance_exceeds_byte_budget"
+        elif authoritative_candidate_truncated:
+            degradation_reason = "authoritative_candidate_truncated"
         return selected, {
             "relations": relations,
             "retained_source_refs": list(selected_source_refs),
             "dropped_required_source_refs": list(dropped_required_refs),
             "degraded": degraded,
-            "degradation_reason": (
-                "required_provenance_exceeds_byte_budget" if degraded else None
-            ),
+            "degradation_reason": degradation_reason,
             "byte_budget": byte_budget,
         }
 

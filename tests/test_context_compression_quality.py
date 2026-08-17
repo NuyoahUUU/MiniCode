@@ -351,6 +351,19 @@ def test_oversized_p0_candidate_is_truncated_after_selection(tmp_path):
     assert len(observed.encode("utf-8")) <= 64
 
 
+def test_truncated_p0_candidate_reports_explicit_degradation(tmp_path):
+    raw = "Current target branch: main."
+
+    result = _compress(_compressor(tmp_path, max_observation_bytes=8), raw)
+    metadata = result.data["context_compression"]
+
+    assert result.compressed_observation
+    assert len(result.compressed_observation.encode("utf-8")) <= 8
+    assert metadata["relations"] == []
+    assert metadata["degraded"] is True
+    assert metadata["degradation_reason"] == "authoritative_candidate_truncated"
+
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -403,6 +416,7 @@ def test_candidate_text_has_no_implicit_character_cap(tmp_path):
         "Current target branch: main.\nLatest target branch: feature/phase-c.",
         "The active branch is main.\nThe target is now feature/phase-c.",
         "Current branch=main.\nLatest branch=feature/phase-c.",
+        "branch=main\nbranch=feature/phase-c",
     ],
 )
 def test_latest_branch_state_supersedes_current_state_by_identity(tmp_path, raw):
@@ -417,6 +431,40 @@ def test_latest_branch_state_supersedes_current_state_by_identity(tmp_path, raw)
         "subject": "branch",
         "value": "feature/phase-c",
     } in relations
+
+
+@pytest.mark.parametrize(
+    ("current_scope", "latest_scope"),
+    [
+        ("modify only", "only modify"),
+        ("only modify", "modify only"),
+    ],
+)
+def test_edit_scope_word_orders_share_supersession_identity(
+    tmp_path,
+    current_scope,
+    latest_scope,
+):
+    raw = "\n".join(
+        [
+            f"Current scope: {current_scope} /srv/old/config.py.",
+            f"Latest scope: {latest_scope} /srv/new/config.py.",
+        ]
+    )
+
+    result = _compress(_compressor(tmp_path, max_observation_bytes=192), raw)
+    observed = result.compressed_observation
+    relations = result.data["context_compression"]["relations"]
+
+    assert "/srv/new/config.py" in observed
+    assert "/srv/old/config.py" not in observed
+    assert relations == [
+        {
+            "kind": "edit_target",
+            "subject": "path",
+            "value": "/srv/new/config.py",
+        }
+    ]
 
 
 @pytest.mark.parametrize(

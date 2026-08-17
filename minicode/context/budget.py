@@ -66,7 +66,9 @@ class ContextBudgeter:
             ):
                 reserved_chars = item.minimum_reserve_tokens * 4
                 marker = "\n[context section budget-truncated]"
-                content_budget = max(reserved_chars - len(marker), 1)
+                if len(marker) > reserved_chars:
+                    marker = "..."[:reserved_chars]
+                content_budget = reserved_chars - len(marker)
                 truncated = ContextSection.create(
                     type=item.type,
                     source=item.source,
@@ -77,6 +79,9 @@ class ContextBudgeter:
                     provenance={**item.provenance, "budget_truncated": True},
                     minimum_reserve_tokens=item.minimum_reserve_tokens,
                 )
+                if truncated.estimated_tokens > remaining:
+                    dropped.append(item.content_hash)
+                    continue
                 selected.append(truncated)
                 remaining -= truncated.estimated_tokens
                 dropped.append(item.content_hash)
