@@ -1,6 +1,6 @@
-# P1-C3 Memory Eval
+# Memory Eval
 
-P1-C3 Memory Eval is an offline, deterministic measurement suite. It observes
+Memory Eval is an offline, deterministic measurement suite. It observes
 the current production Memory extraction, storage, lexical retrieval, Top-K,
 Resolver/Budgeter, and Prompt injection paths through Eval-only adapters. It
 does not change those production paths and does not call a live model provider.
@@ -14,7 +14,7 @@ does not change those production paths and does not call a live model provider.
 | `memory-extraction-v1` | 4 | 3 Runtime; 1 Runtime + Gap |
 | `memory-retrieval-v1` | 6 | 4 Runtime; 2 Runtime + Gap |
 | `memory-downstream-v1` | 4 | 4 Runtime + Harness |
-| Total | 14 | Part of the 32 P1-C3 outer cases |
+| Total | 14 | Part of the 32 outer cases |
 
 The cases deliberately retain current limitations: repeated-success duplicate
 observation, conflicting Memory, expired Memory, a safe empty result when no
@@ -129,7 +129,7 @@ completion oracle. Harness mismatches do not change the outer case verdict.
 ## Current conflict, expiry, and deduplication gaps
 
 The production Memory model/store has no automatic conflict signal, expiry
-filter, or deduplicating write rule. P1-C3 preserves those facts:
+filter, or deduplicating write rule. The suite preserves those facts:
 
 - conflict detection is a stable unavailable Gap, not a Runtime PASS;
 - expired-Memory rejection reports the observed ratio and is not promoted to a
@@ -149,12 +149,12 @@ counts. `verify-report` validates schema, scope/order, case completeness,
 execution hashes, report semantic hash, and descriptor/evidence consistency. It
 does not accept a baseline, apply a policy, or make a Gate decision.
 
-Telemetry for the P1-C3 deterministic adapters remains `NOT_AVAILABLE`. The
+Telemetry for the deterministic adapters remains `NOT_AVAILABLE`. The
 Gate does not use that missing telemetry as a blocker for these adapter-only
 cases, but `NOT_AVAILABLE` is not telemetry success. Likewise, Gap observations
 remain visible without changing case verdict or Gate outcome.
 
-Only these Memory metrics are in the P1-C3 default-Gate allowlist:
+Only these Memory metrics are in the default-Gate allowlist:
 
 1. `memory_extraction.required_fact_recall.v1`
 2. `memory_extraction.provenance_completeness.v1`
@@ -166,7 +166,7 @@ All other Memory metrics are excluded from the default Gate. A policy that
 explicitly references a known non-Gate metric is rejected as
 `policy.unsupported_metric`; it is not silently ignored.
 
-No real accepted baseline or policy is provided by P1-C3, and the suite does
+No real accepted baseline or policy is provided, and the suite does
 not run a real Gate decision. Live-provider evaluation requires a separate,
 version-pinned experiment with repeated trials and must not be merged into this
 deterministic report.

@@ -1,10 +1,10 @@
-# P1-B1 Recovery Assessment and Planning
+# Recovery Assessment and Planning
 
 ## Purpose and boundary
 
-P1-A made `RunContext`, `ToolCallLedger`, active Skill state, Artifact refs,
+The runtime makes `RunContext`, `ToolCallLedger`, active Skill state, Artifact refs,
 permission summary, termination state, and checkpoint sequence authoritative.
-P1-B1 can now answer whether a persisted run has the evidence required to
+The recovery layer can answer whether a persisted run has the evidence required to
 prepare a future continuation. It still cannot continue that run.
 
 `RecoveryAssessment` and `ContinuationPlan` are evidence objects, not authority.
@@ -160,7 +160,7 @@ match, the run must not have succeeded, and the ledger must have no
 
 A latest ledger record in `STARTED` without a terminal state is
 `UNKNOWN_EFFECT`. This is not `FAILED`; `retry_allowed=false`, and it blocks a
-plan even for a `READ_ONLY` Tool. P1-B1 never assumes success, assumes failure,
+plan even for a `READ_ONLY` Tool. Recovery never assumes success, assumes failure,
 replays, or automatically retries it.
 
 ## Non-executable continuation plan
@@ -205,9 +205,9 @@ and `6` when activity cannot be established reliably.
 
 ## Supported and deferred
 
-P1-B1 supports run listing, read-only chain verification, recovery assessment,
+The current implementation supports run listing, read-only chain verification, recovery assessment,
 dependency/task drift checks, and a non-executable plan. The effective execution
-isolation remains `HARDENED_PROCESS`; P1-B1 adds no network isolation,
+isolation remains `HARDENED_PROCESS`; the recovery layer adds no network isolation,
 read-only-filesystem overlay, or OS filesystem jail.
 
 Not implemented: resume, continuation-run creation, context restoration, replay,
@@ -216,6 +216,6 @@ permission restoration, semantic/LLM recovery summaries, Trace replay, MCP, RAG,
 BM25, embeddings, reranking, multi-agent execution, Skill scripts, Prompt Cache,
 new providers, or stronger sandbox backends.
 
-P1-B2 may define a new continuation run ID and fresh ToolCall IDs, but it must
+Future work may define a new continuation run ID and fresh ToolCall IDs, but it must
 rerun this gate, request all permissions again, never restore an old Permit, and
-leave `UNKNOWN_EFFECT` for explicit human resolution. P1-B1 does none of that.
+leave `UNKNOWN_EFFECT` for explicit human resolution. The current implementation does none of that.

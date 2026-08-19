@@ -18,7 +18,7 @@ Responsibilities:
 
 This separation keeps `Agent` focused on Query Loop + ToolUse instead of becoming a global service container.
 
-## Phase 0-2 Runtime Boundaries
+## Runtime Boundaries
 
 The current compatibility extraction does not introduce a second Runtime or
 rewrite the Query Loop. A `RuntimeSession` owns one `session_id`; every user turn

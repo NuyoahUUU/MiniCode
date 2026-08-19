@@ -31,6 +31,10 @@ dist/
 .playwright-cli/
 output/
 
+# Local-only project history and generated Eval output
+.local-archive/
+reports/
+
 # Coverage
 .coverage
 htmlcov/

@@ -1,6 +1,6 @@
-# P1-C3 Context Compression and Artifact Eval
+# Context Compression and Artifact Eval
 
-P1-C3 Context Eval is a deterministic, offline suite for current Context
+Context Eval is a deterministic, offline suite for current Context
 compression observations, explicit Artifact verification/read behavior, and
 Eval-Harness completion counterfactuals. It does not change the normal Agent,
 ContextCompressor, PromptBuilder, ArtifactStore, Recovery verifier, or Tool
@@ -15,7 +15,7 @@ registry.
 | `context-compression-v1` | 6 | 6 Runtime |
 | `artifact-rehydration-v1` | 8 | 7 Runtime + Harness; 1 Runtime + Harness + Gap |
 | `context-completion-parity-v1` | 4 | 4 Harness |
-| Context total | 18 | Combined with 14 Memory cases: 32 P1-C3 outer cases |
+| Context total | 18 | Combined with 14 Memory cases: 32 outer cases |
 
 Across all 32 outer cases, the fixed boundary scenarios include duplicate,
 conflict, and expired Memory observations; safe empty Memory retrieval;
@@ -150,7 +150,7 @@ remains `NOT_AVAILABLE`; its exclusion from the deterministic adapter Gate is
 not a telemetry pass. Live-only values are unavailable/`SKIPPED`, not zero or
 PASS.
 
-Only these Context/Artifact metrics are in the P1-C3 default-Gate allowlist:
+Only these Context/Artifact metrics are in the default-Gate allowlist:
 
 1. `context_compression.critical_fact_recall.v1`
 2. `context_compression.active_constraint_retention.v1`
@@ -164,6 +164,6 @@ Harness, Gap, stale, autonomous, completion-parity, rehydrated-fact, and all liv
 provider metrics remain excluded. A policy that names a known non-Gate metric is
 rejected as `policy.unsupported_metric` rather than silently ignored.
 
-P1-C3 ships no real accepted baseline, policy, or threshold and does not execute
+This suite ships no real accepted baseline, policy, or threshold and does not execute
 a real Gate decision. `verify-report` proves internal deterministic report
 integrity only; it is not a quality decision or evidence of live-provider gain.
