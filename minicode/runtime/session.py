@@ -13,6 +13,11 @@ from minicode.llm.config import LLMSettings
 from minicode.llm.factory import create_llm
 from minicode.memory.extractor import MemoryExtractor
 from minicode.memory.store import MemoryStore, SQLiteStore
+from minicode.persistence import (
+    SecurityAuditPersistence,
+    SkillMetadataPersistence,
+    TracePersistence,
+)
 from minicode.runtime.commands import SlashCommandRegistry
 from minicode.runtime.checkpoints import SQLiteCheckpointStore
 from minicode.runtime.run_lease import RunLeaseManager
@@ -46,6 +51,9 @@ class RuntimeSession:
     context_builder: ContextBuilder
     trace: JSONLTraceLogger
     store: SQLiteStore
+    trace_persistence: TracePersistence
+    skill_metadata_persistence: SkillMetadataPersistence
+    security_audit_persistence: SecurityAuditPersistence
     skill_registry: SkillRegistry
     skill_router: SkillRouter
     artifact_store: ArtifactStore
@@ -88,11 +96,12 @@ class RuntimeSession:
         )
         skill_registry = SkillRegistry(resolved_workspace)
         skills = skill_registry.list_skills()
-        store.sync_skill_metadata(skills)
+        skill_metadata_persistence = store.skill_metadata_persistence
+        skill_metadata_persistence.sync_skill_metadata(skills)
 
         artifact_store = ArtifactStore(
             resolved_workspace,
-            store,
+            store.artifact_persistence,
             redactor=redactor,
         )
         config = ProjectConfigLoader().load(resolved_workspace)
@@ -121,6 +130,9 @@ class RuntimeSession:
             context_builder=ContextBuilder(resolved_workspace),
             trace=trace,
             store=store,
+            trace_persistence=store.trace_persistence,
+            skill_metadata_persistence=skill_metadata_persistence,
+            security_audit_persistence=store.security_audit_persistence,
             skill_registry=skill_registry,
             skill_router=SkillRouter(skill_registry),
             artifact_store=artifact_store,
@@ -130,7 +142,10 @@ class RuntimeSession:
             collaboration_coordinator=CollaborationCoordinator(),
             command_registry=SlashCommandRegistry(),
             hooks=HookManager.create(resolved_workspace),
-            permission_broker=PermissionBroker(store, trace),
+            permission_broker=PermissionBroker(
+                store.security_audit_persistence,
+                trace,
+            ),
             redactor=redactor,
             execution_sandbox=execution_sandbox,
             approval_broker=approval_broker,

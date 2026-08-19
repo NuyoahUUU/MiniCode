@@ -22,6 +22,13 @@ from minicode.memory.models import (
 )
 from minicode.security.models import PermissionEvent
 from minicode.security.redaction import Redactor
+from minicode.persistence import (
+    SQLiteArtifactPersistence,
+    SQLiteMemoryPersistence,
+    SQLiteSecurityAuditPersistence,
+    SQLiteSkillMetadataPersistence,
+    SQLiteTracePersistence,
+)
 
 
 def _now() -> str:
@@ -105,6 +112,26 @@ class SQLiteStore:
         self.root = workspace / ".minicode"
         self.db_path = self.root / "minicode.db"
         self.redactor = redactor or Redactor()
+
+    @property
+    def memory_persistence(self) -> SQLiteMemoryPersistence:
+        return SQLiteMemoryPersistence(self)
+
+    @property
+    def artifact_persistence(self) -> SQLiteArtifactPersistence:
+        return SQLiteArtifactPersistence(self)
+
+    @property
+    def trace_persistence(self) -> SQLiteTracePersistence:
+        return SQLiteTracePersistence(self)
+
+    @property
+    def skill_metadata_persistence(self) -> SQLiteSkillMetadataPersistence:
+        return SQLiteSkillMetadataPersistence(self)
+
+    @property
+    def security_audit_persistence(self) -> SQLiteSecurityAuditPersistence:
+        return SQLiteSecurityAuditPersistence(self)
 
     def initialize(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -440,11 +467,183 @@ class SQLiteStore:
             )
         return event_id
 
+    def _memory_observe_existing(
+        self,
+        *,
+        identity_key: str,
+        semantic_key: str,
+        scope: str,
+        status_for_count,
+        updated_at: str,
+        source_trace_id: str,
+        confidence: float,
+    ) -> dict[str, Any] | None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            tombstone = conn.execute(
+                """
+                SELECT * FROM memories
+                WHERE semantic_key = ? AND scope = ? AND status = ?
+                ORDER BY updated_at DESC LIMIT 1
+                """,
+                (semantic_key, scope, MemoryStatus.FORGOTTEN.value),
+            ).fetchone()
+            if tombstone is not None:
+                return dict(tombstone)
+            row = conn.execute(
+                "SELECT * FROM memories WHERE identity_key = ? ORDER BY updated_at DESC LIMIT 1",
+                (identity_key,),
+            ).fetchone()
+            if row is None:
+                return None
+            next_count = int(row["observation_count"]) + 1
+            status = status_for_count(next_count)
+            conn.execute(
+                """
+                UPDATE memories
+                SET observation_count = ?, status = ?, updated_at = ?,
+                    source_trace_id = ?, confidence = ?
+                WHERE id = ?
+                """,
+                (next_count, status, updated_at, source_trace_id, confidence, row["id"]),
+            )
+            if status == MemoryStatus.ACTIVE.value:
+                self._memory_supersede_conflicts(
+                    conn,
+                    memory_type=str(row["memory_type"]),
+                    semantic_key=semantic_key,
+                    scope=scope,
+                    keep_id=str(row["id"]),
+                    now=updated_at,
+                )
+            updated = conn.execute(
+                "SELECT * FROM memories WHERE id = ?", (row["id"],)
+            ).fetchone()
+            assert updated is not None
+            return dict(updated)
+
+    def _memory_forget(
+        self,
+        *,
+        semantic_key: str,
+        scope: str,
+        updated_at: str,
+    ) -> dict[str, Any] | None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM memories WHERE semantic_key = ? AND scope = ?",
+                (semantic_key, scope),
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    "UPDATE memories SET status = ?, updated_at = ? WHERE id = ?",
+                    (MemoryStatus.FORGOTTEN.value, updated_at, row["id"]),
+                )
+            if not rows:
+                return None
+            updated = conn.execute(
+                "SELECT * FROM memories WHERE id = ?", (rows[-1]["id"],)
+            ).fetchone()
+            assert updated is not None
+            return dict(updated)
+
+    def _memory_list_records(self, *, limit: int) -> list[dict[str, Any]]:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT id, memory_type, title, content, tags, source_trace_id,
+                       confidence, created_at, updated_at, semantic_key, scope,
+                       status, observation_count, expiration_policy, expires_at,
+                       identity_key
+                FROM memories
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def _memory_delete(self, memory_id: str) -> bool:
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+        return cursor.rowcount > 0
+
+    def _memory_insert_record(self, record: MemoryRecord, *, supersede_conflicts: bool) -> None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO memories (
+                    id, memory_type, title, content, tags, source_trace_id,
+                    confidence, created_at, updated_at, semantic_key, scope,
+                    status, observation_count, expiration_policy, expires_at,
+                    identity_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.id,
+                    _memory_type_value(record.memory_type),
+                    record.title,
+                    record.content,
+                    json.dumps(record.tags, ensure_ascii=True),
+                    record.source_trace_id,
+                    record.confidence,
+                    record.created_at,
+                    record.updated_at,
+                    record.semantic_key,
+                    record.scope,
+                    record.status.value,
+                    record.observation_count,
+                    record.expiration_policy.value,
+                    record.expires_at,
+                    record.identity_key,
+                ),
+            )
+            if supersede_conflicts:
+                self._memory_supersede_conflicts(
+                    conn,
+                    memory_type=_memory_type_value(record.memory_type),
+                    semantic_key=record.semantic_key,
+                    scope=record.scope,
+                    keep_id=record.id,
+                    now=record.updated_at,
+                )
+
+    @staticmethod
+    def _memory_supersede_conflicts(
+        conn: sqlite3.Connection,
+        *,
+        memory_type: str,
+        semantic_key: str,
+        scope: str,
+        keep_id: str,
+        now: str,
+    ) -> None:
+        conn.execute(
+            """
+            UPDATE memories SET status = ?, updated_at = ?
+            WHERE memory_type = ? AND semantic_key = ? AND scope = ?
+                  AND status = ? AND id != ?
+            """,
+            (
+                MemoryStatus.SUPERSEDED.value,
+                now,
+                memory_type,
+                semantic_key,
+                scope,
+                MemoryStatus.ACTIVE.value,
+                keep_id,
+            ),
+        )
+
 
 class MemoryStore:
-    def __init__(self, sqlite_store: SQLiteStore) -> None:
-        self.sqlite_store = sqlite_store
-        self.sqlite_store.initialize()
+    def __init__(self, persistence: Any) -> None:
+        from minicode.persistence import memory_persistence
+
+        self.persistence = memory_persistence(persistence)
+        self.persistence.initialize()
 
     def add_memory(self, candidate: MemoryCandidate) -> MemoryRecord:
         candidate = candidate.model_copy(update={"status": MemoryStatus.APPROVED})
@@ -468,48 +667,19 @@ class MemoryStore:
             update={"semantic_key": self._semantic_key(candidate)}
         )
         identity_key = self._identity_key(candidate)
-        with sqlite3.connect(self.sqlite_store.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            row = conn.execute(
-                "SELECT * FROM memories WHERE identity_key = ? ORDER BY updated_at DESC LIMIT 1",
-                (identity_key,),
-            ).fetchone()
-            tombstone = conn.execute(
-                """
-                SELECT * FROM memories
-                WHERE semantic_key = ? AND scope = ? AND status = ?
-                ORDER BY updated_at DESC LIMIT 1
-                """,
-                (candidate.semantic_key, candidate.scope, MemoryStatus.FORGOTTEN.value),
-            ).fetchone()
-            if tombstone is not None:
-                return _memory_from_row(dict(tombstone))
-            if row is not None:
-                next_count = int(row["observation_count"]) + 1
-                status = MemoryPromotionPolicy.status_for(candidate, next_count)
-                conn.execute(
-                    """
-                    UPDATE memories
-                    SET observation_count = ?, status = ?, updated_at = ?,
-                        source_trace_id = ?, confidence = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        next_count,
-                        status.value,
-                        _now(),
-                        candidate.source_trace_id,
-                        candidate.confidence,
-                        row["id"],
-                    ),
-                )
-                updated = conn.execute(
-                    "SELECT * FROM memories WHERE id = ?", (row["id"],)
-                ).fetchone()
-                assert updated is not None
-                if status is MemoryStatus.ACTIVE:
-                    self._supersede_conflicts(conn, candidate, str(row["id"]))
-                return _memory_from_row(dict(updated))
+        existing = self.persistence.observe_existing(
+            identity_key=identity_key,
+            semantic_key=candidate.semantic_key,
+            scope=candidate.scope,
+            status_for_count=lambda count: MemoryPromotionPolicy.status_for(
+                candidate, count
+            ).value,
+            updated_at=_now(),
+            source_trace_id=candidate.source_trace_id,
+            confidence=candidate.confidence,
+        )
+        if existing is not None:
+            return _memory_from_row(existing)
 
         status = MemoryPromotionPolicy.status_for(
             candidate,
@@ -518,24 +688,13 @@ class MemoryStore:
         return self._write_record(candidate.model_copy(update={"status": status}), active=False)
 
     def forget(self, *, semantic_key: str, scope: str = "global") -> MemoryRecord:
-        with sqlite3.connect(self.sqlite_store.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                "SELECT * FROM memories WHERE semantic_key = ? AND scope = ?",
-                (semantic_key, scope),
-            ).fetchall()
-            now = _now()
-            for row in rows:
-                conn.execute(
-                    "UPDATE memories SET status = ?, updated_at = ? WHERE id = ?",
-                    (MemoryStatus.FORGOTTEN.value, now, row["id"]),
-                )
-            if rows:
-                updated = conn.execute(
-                    "SELECT * FROM memories WHERE id = ?", (rows[-1]["id"],)
-                ).fetchone()
-                assert updated is not None
-                return _memory_from_row(dict(updated))
+        forgotten = self.persistence.forget(
+            semantic_key=semantic_key,
+            scope=scope,
+            updated_at=_now(),
+        )
+        if forgotten is not None:
+            return _memory_from_row(forgotten)
         return self._write_record(
             MemoryCandidate(
                 memory_type=MemoryType.USER_FACT,
@@ -598,21 +757,10 @@ class MemoryStore:
         ][:limit]
 
     def list_records(self, *, include_inactive: bool = True, limit: int = 1000) -> list[MemoryRecord]:
-        with sqlite3.connect(self.sqlite_store.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                """
-                SELECT id, memory_type, title, content, tags, source_trace_id,
-                       confidence, created_at, updated_at, semantic_key, scope,
-                       status, observation_count, expiration_policy, expires_at,
-                       identity_key
-                FROM memories
-                ORDER BY updated_at DESC
-                LIMIT ?
-                """,
-                (limit,),
-            ).fetchall()
-        records = [_memory_from_row(dict(row)) for row in rows]
+        records = [
+            _memory_from_row(row)
+            for row in self.persistence.list_records(limit=limit)
+        ]
         now = datetime.now(timezone.utc)
         normalized: list[MemoryRecord] = []
         for item in records:
@@ -623,9 +771,7 @@ class MemoryStore:
         return normalized
 
     def delete_memory(self, memory_id: str) -> bool:
-        with sqlite3.connect(self.sqlite_store.db_path) as conn:
-            cursor = conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
-        return cursor.rowcount > 0
+        return self.persistence.delete(memory_id)
 
     def _write_record(self, candidate: MemoryCandidate, *, active: bool) -> MemoryRecord:
         memory_id = f"mem_{uuid.uuid4().hex[:16]}"
@@ -647,7 +793,7 @@ class MemoryStore:
                 ),
             }
         )
-        sanitized = self.sqlite_store.redactor.redact_value(
+        sanitized = self.persistence.redactor.redact_value(
             candidate.model_dump(mode="json")
         ).sanitized
         identity_key = self._identity_key(candidate)
@@ -669,37 +815,10 @@ class MemoryStore:
             created_at=created_at,
             updated_at=created_at,
         )
-        with sqlite3.connect(self.sqlite_store.db_path) as conn:
-            conn.execute(
-                """
-                INSERT INTO memories (
-                    id, memory_type, title, content, tags, source_trace_id,
-                    confidence, created_at, updated_at, semantic_key, scope,
-                    status, observation_count, expiration_policy, expires_at,
-                    identity_key
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    record.id,
-                    _memory_type_value(record.memory_type),
-                    record.title,
-                    record.content,
-                    json.dumps(record.tags, ensure_ascii=True),
-                    record.source_trace_id,
-                    record.confidence,
-                    record.created_at,
-                    record.updated_at,
-                    record.semantic_key,
-                    record.scope,
-                    record.status.value,
-                    record.observation_count,
-                    record.expiration_policy.value,
-                    record.expires_at,
-                    record.identity_key,
-                ),
-            )
-            if record.status is MemoryStatus.ACTIVE:
-                self._supersede_conflicts(conn, record, record.id)
+        self.persistence.insert_record(
+            record,
+            supersede_conflicts=record.status is MemoryStatus.ACTIVE,
+        )
         return record
 
     @staticmethod
@@ -724,29 +843,6 @@ class MemoryStore:
             )
         )
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-    @staticmethod
-    def _supersede_conflicts(conn, candidate, keep_id: str) -> None:
-        semantic_key = candidate.semantic_key
-        scope = candidate.scope
-        memory_type = _memory_type_value(candidate.memory_type)
-        conn.execute(
-            """
-            UPDATE memories SET status = ?, updated_at = ?
-            WHERE memory_type = ? AND semantic_key = ? AND scope = ?
-                  AND status = ? AND id != ?
-            """,
-            (
-                MemoryStatus.SUPERSEDED.value,
-                _now(),
-                memory_type,
-                semantic_key,
-                scope,
-                MemoryStatus.ACTIVE.value,
-                keep_id,
-            ),
-        )
-
 
 def _memory_from_row(row: dict[str, Any]) -> MemoryRecord:
     tags = row.get("tags", "[]")

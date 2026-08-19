@@ -63,7 +63,7 @@ class RunLifecycleCoordinator:
 
     def start_run(self, task: str) -> RunLifecycleHandle:
         run_id = self.run_id_factory()
-        self.session.store.start_run(
+        self.session.trace_persistence.start_run(
             task=task,
             trace_path=str(self.session.trace.path),
             run_id=run_id,
@@ -105,7 +105,7 @@ class RunLifecycleCoordinator:
                     project_run_terminal(run_context)
                 )
             finally:
-                self.session.store.finish_run(run_id, status="failed")
+                self.session.trace_persistence.finish_run(run_id, status="failed")
             raise
         return RunLifecycleHandle(
             run_id=run_id,

@@ -121,7 +121,7 @@ class RecoveryGateAdapter:
             llm_override=_ForbiddenRecoveryLLM(),
         )
         run_id = new_run_id()
-        session.store.start_run(
+        session.trace_persistence.start_run(
             task=request.task,
             trace_path=str(session.trace.path),
             run_id=run_id,

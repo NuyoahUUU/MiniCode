@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from minicode.memory.store import SQLiteStore
+from minicode.persistence import ArtifactPersistence, artifact_persistence
 from minicode.security.redaction import Redactor
 
 
@@ -27,14 +27,15 @@ class ArtifactStore:
     def __init__(
         self,
         workspace: Path,
-        store: SQLiteStore,
+        persistence: ArtifactPersistence | object,
         redactor: Redactor | None = None,
     ) -> None:
         self.workspace = workspace.expanduser().resolve()
         self.root = self.workspace / ".minicode" / "artifacts"
         self.root.mkdir(parents=True, exist_ok=True)
-        self.store = store
-        self.redactor = redactor or store.redactor
+        self.persistence = artifact_persistence(persistence)
+        source_redactor = getattr(persistence, "redactor", None)
+        self.redactor = redactor or source_redactor or Redactor()
 
     def write_text(
         self,
@@ -94,7 +95,7 @@ class ArtifactStore:
             created_at=created_at,
             metadata=sanitized_metadata,
         )
-        self.store.create_artifact(
+        self.persistence.create_artifact(
             artifact_id=record.id,
             artifact_type=record.type,
             path=record.path,
@@ -105,10 +106,13 @@ class ArtifactStore:
         return record
 
     def list(self) -> list[ArtifactRecord]:
-        return [self._record_from_row(row) for row in self.store.list_artifacts()]
+        return [
+            self._record_from_row(row)
+            for row in self.persistence.list_artifacts()
+        ]
 
     def get(self, artifact_id: str) -> ArtifactRecord:
-        row = self.store.get_artifact(artifact_id)
+        row = self.persistence.get_artifact(artifact_id)
         if row is None:
             raise KeyError(f"Unknown artifact: {artifact_id}")
         return self._record_from_row(row)

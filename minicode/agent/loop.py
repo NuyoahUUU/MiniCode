@@ -842,7 +842,9 @@ class Agent:
             ):
                 del hook_event
             self.trace.record_projection(project_run_terminal(run_context))
-            self.store.finish_run(run_id, status="success" if success else "failed")
+            self.session.trace_persistence.finish_run(
+                run_id, status="success" if success else "failed"
+            )
             emit(
                 "run_finished",
                 success=success,
@@ -1011,7 +1013,7 @@ class Agent:
         try:
             self.trace.record_projection(project_run_terminal(run_context))
         finally:
-            self.store.finish_run(run_id, status="cancelled")
+            self.session.trace_persistence.finish_run(run_id, status="cancelled")
         emit(
             "run_finished",
             success=False,
@@ -1046,7 +1048,7 @@ class Agent:
                 )
             self.trace.record_projection(project_run_terminal(run_context))
         finally:
-            self.store.finish_run(run_id, status="failed")
+            self.session.trace_persistence.finish_run(run_id, status="failed")
 
     def _remove_written_memories(
         self,

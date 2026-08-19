@@ -589,7 +589,7 @@ class ToolExecutor:
         *,
         outcome: str,
     ) -> None:
-        self.permission_broker.store.create_approval_event(
+        self.permission_broker.audit_persistence.create_approval_event(
             grant_id=grant.grant_id,
             session_id=request.session_id,
             run_id=request.run_id,

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from minicode.agent.models import ToolCall
-from minicode.memory.store import SQLiteStore
+from minicode.persistence import SecurityAuditPersistence, security_audit_persistence
 from minicode.security.models import RiskAssessment
 from minicode.security.policy import SecurityPolicy
 from minicode.tools.registry import ToolRegistry
@@ -21,8 +21,11 @@ from minicode.trace.schema import (
 class PermissionBroker:
     """Centralized permission review and audit event writer."""
 
-    store: SQLiteStore
+    audit_persistence: SecurityAuditPersistence
     trace: JSONLTraceLogger
+
+    def __post_init__(self) -> None:
+        self.audit_persistence = security_audit_persistence(self.audit_persistence)
 
     def review_tool(
         self,
@@ -45,7 +48,7 @@ class PermissionBroker:
             policy=policy,
             approved=approved,
         )
-        event = self.store.create_permission_event(
+        event = self.audit_persistence.create_permission_event(
             trace_id=self.trace.run_id,
             tool_name=tool_call.name,
             permission_level=assessment.risk_level.value,
