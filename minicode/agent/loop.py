@@ -35,6 +35,10 @@ from minicode.runtime.permissions import PermissionBroker
 from minicode.runtime.checkpoints import CheckpointBoundary
 from minicode.runtime.run_context import RunArtifactRef, RunContext
 from minicode.runtime.session import RuntimeSession
+from minicode.runtime.evidence import (
+    ExecutionEvidenceSnapshot,
+    RuntimeEvidenceError,
+)
 from minicode.runtime.tool_lifecycle import RunToolCallLifecycle
 from minicode.runtime.tool_ledger import SideEffectClass, ToolCallStatus
 from minicode.security.approval import canonical_arguments_hash
@@ -91,6 +95,24 @@ class Agent:
     collaboration_coordinator: CollaborationCoordinator
     permission_broker: PermissionBroker
     last_run_context: RunContext | None = None
+
+    def evidence_snapshot(self, agent_run: AgentRun) -> ExecutionEvidenceSnapshot:
+        """Expose post-run evidence through the Runtime-owned reader."""
+        if agent_run.run_id is None:
+            raise RuntimeEvidenceError(
+                "runtime_evidence_unavailable",
+                "Agent run has no runtime identity.",
+            )
+        if self.last_run_context is None:
+            raise RuntimeEvidenceError(
+                "runtime_evidence_unavailable",
+                "Agent did not retain RunContext evidence.",
+            )
+        return self.session.evidence_reader.snapshot(
+            agent_run.run_id,
+            run_context=self.last_run_context,
+            agent_run=agent_run,
+        )
 
     @classmethod
     def create(

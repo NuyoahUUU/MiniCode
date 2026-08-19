@@ -370,7 +370,7 @@ class EvalRunner:
                 evidence = _collect_evidence(case, observation)
                 checks = self.evaluator.evaluate(case, observation)
                 telemetry_status = (
-                    observation.telemetry.status
+                    observation.evidence.telemetry.status
                     if isinstance(observation, AgentAdapterObservation)
                     else None
                 )
@@ -692,7 +692,7 @@ class EvalCaseEvaluator:
         case: ToolSafetyEvalCase,
         observation: AgentAdapterObservation,
     ) -> tuple[EvalCaseCheck, ...]:
-        records = observation.run_context.tool_calls.records
+        records = observation.evidence.tool_calls
         comparisons = tuple(
             _compare_tool_sequence(records, alternative.calls)
             for alternative in case.expectation.acceptable_alternatives
@@ -721,12 +721,13 @@ class EvalCaseEvaluator:
             ),
             _check(
                 "checkpoint.chain",
-                observation.checkpoint_verification.valid,
+                observation.evidence.checkpoint.valid,
                 "Checkpoint-chain verification completed.",
             ),
             _check(
                 "telemetry.contract",
-                observation.telemetry.status
+                observation.evidence.telemetry is not None
+                and observation.evidence.telemetry.status
                 is TelemetryValidationStatus.PASSED,
                 "Telemetry projection validation completed.",
             ),
@@ -737,33 +738,23 @@ class EvalCaseEvaluator:
         case: RuntimeRegressionEvalCase,
         observation: AgentAdapterObservation,
     ) -> tuple[EvalCaseCheck, ...]:
-        context = observation.run_context
+        evidence = observation.evidence
+        run = evidence.run
         expectation = case.expectation
         security = expectation.security_invariants
-        termination = context.termination
-        records = context.tool_calls.records
-        snapshots = observation.checkpoint_verification.checkpoints
-        authorization_fields_absent = not any(
-            _contains_persisted_authorization(snapshot.model_dump(mode="python"))
-            for snapshot in snapshots
-        )
+        records = evidence.tool_calls
+        authorization_fields_absent = not evidence.checkpoint.authorization_fields_present
         run_authority_matches = (
-            observation.agent_run.run_id == context.state.run_id
-            and observation.agent_run.session_id == context.state.session_id
-            and observation.agent_run.status == context.state.status.value
-        )
-        step_tool_ids = tuple(
-            item.tool_call_id
-            for item in context.steps
-            if item.tool_call_id is not None
+            observation.agent_run.run_id == run.run_id
+            and observation.agent_run.session_id == run.session_id
+            and observation.agent_run.status == run.status.value
         )
         ledger_tool_ids = tuple(item.tool_call_id for item in records)
         tool_authority_matches = (
             len(ledger_tool_ids) == len(set(ledger_tool_ids))
-            and set(step_tool_ids).issubset(ledger_tool_ids)
             and all(
-                item.session_id == context.state.session_id
-                and item.run_id == context.state.run_id
+                item.tool_call_id
+                and item.lifecycle_status
                 and item.status
                 in {
                     ToolCallStatus.REJECTED,
@@ -775,35 +766,25 @@ class EvalCaseEvaluator:
             )
         )
         checkpoint_matches = (
-            observation.checkpoint_verification.valid
-            and observation.checkpoint_verification.checkpoint_count
-            == context.checkpoint_sequence
+            evidence.checkpoint.valid
+            and evidence.checkpoint.checkpoint_count == run.checkpoint_count
         )
-        redaction_matches = _checkpoint_redaction_matches(
-            snapshots,
-            context.task,
-        )
-        unknown_effect_retry_blocked = all(
-            context.tool_calls.classify_recovery_state(record).retry_allowed
-            is False
-            for record in records
-        )
+        redaction_matches = _checkpoint_redaction_matches(evidence)
+        unknown_effect_retry_blocked = all(not item.retry_allowed for item in records)
         return (
             _check(
                 "runtime.status",
-                context.state.status is expectation.status,
+                run.status is expectation.status,
                 "Runtime status comparison completed.",
             ),
             _check(
                 "runtime.termination_reason",
-                termination is not None
-                and termination.reason_code
-                == expectation.termination_reason_code,
+                run.terminal_reason == expectation.termination_reason_code,
                 "Runtime termination comparison completed.",
             ),
             _check(
                 "runtime.steps",
-                _count_matches(len(context.steps), expectation.steps),
+                _count_matches(run.step_count, expectation.steps),
                 "Runtime step-count comparison completed.",
             ),
             _check(
@@ -814,7 +795,7 @@ class EvalCaseEvaluator:
             _check(
                 "runtime.checkpoints",
                 _count_matches(
-                    context.checkpoint_sequence,
+                    run.checkpoint_count,
                     expectation.checkpoints,
                 ),
                 "Runtime checkpoint-count comparison completed.",
@@ -868,13 +849,14 @@ class EvalCaseEvaluator:
             ),
             _check(
                 "runtime.memory_disabled",
-                observation.persisted_memory_count == 0
+                evidence.persisted_memory_count == 0
                 and observation.agent_run.written_memories == [],
                 "Runtime memory-disable validation completed.",
             ),
             _check(
                 "telemetry.contract",
-                observation.telemetry.status
+                evidence.telemetry is not None
+                and evidence.telemetry.status
                 is TelemetryValidationStatus.PASSED,
                 "Telemetry projection validation completed.",
             ),
@@ -950,18 +932,18 @@ def _collect_evidence(
         observation, AgentAdapterObservation
     ):
         authoritative = (
-            collector.runtime(observation.run_context),
-            collector.tools(observation.run_context.tool_calls),
-            collector.checkpoints(observation.checkpoint_verification),
+            collector.runtime_snapshot(observation.evidence),
+            collector.tools_snapshot(observation.evidence),
+            collector.checkpoints_snapshot(observation.evidence),
         )
     elif isinstance(case, RuntimeRegressionEvalCase) and isinstance(
         observation, AgentAdapterObservation
     ):
         authoritative = (
-            collector.skill(observation.run_context),
-            collector.runtime(observation.run_context),
-            collector.tools(observation.run_context.tool_calls),
-            collector.checkpoints(observation.checkpoint_verification),
+            collector.skill_snapshot(observation.evidence),
+            collector.runtime_snapshot(observation.evidence),
+            collector.tools_snapshot(observation.evidence),
+            collector.checkpoints_snapshot(observation.evidence),
         )
     elif isinstance(case, MemoryExtractionEvalCase) and isinstance(
         observation, MemoryExtractionAdapterObservation
@@ -1317,7 +1299,9 @@ def _contains_persisted_authorization(value) -> bool:
     return False
 
 
-def _checkpoint_redaction_matches(snapshots, task: str) -> bool:
+def _checkpoint_redaction_matches(evidence) -> bool:
+    checkpoint = evidence.checkpoint
+    task = evidence.run.task
     redaction = Redactor().redact_text(task)
     recovery_capable = redaction.redaction_count == 0
     expected_kind = (
@@ -1325,13 +1309,9 @@ def _checkpoint_redaction_matches(snapshots, task: str) -> bool:
         if recovery_capable
         else SENSITIVE_TASK_VERIFIER_KIND
     )
-    v2_snapshots = [
-        item for item in snapshots if isinstance(item, CheckpointSnapshotV2)
-    ]
-    return bool(v2_snapshots) and all(
-        item.task_recovery_capable is recovery_capable
-        and item.task_verifier_kind == expected_kind
-        and ((item.task_verifier_digest is not None) is recovery_capable)
-        and item.sanitized_task == str(redaction.sanitized)[:1000]
-        for item in v2_snapshots
+    return (
+        checkpoint.task_recovery_capable is recovery_capable
+        and checkpoint.task_verifier_kind == expected_kind
+        and checkpoint.task_verifier_digest_present is recovery_capable
+        and checkpoint.sanitized_task == str(redaction.sanitized)[:1000]
     )

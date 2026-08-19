@@ -20,6 +20,7 @@ from minicode.runtime.recovery_models import (
     RecoveryAssessment,
     RecoveryDisposition,
 )
+from minicode.runtime.evidence import ExecutionEvidenceSnapshot
 from minicode.runtime.run_context import RunContext
 from minicode.runtime.tool_ledger import ToolCallLedger, ToolCallStatus
 
@@ -523,6 +524,26 @@ class EvalEvidenceCollector:
             record_count=len(context.skill_transitions),
         )
 
+    def skill_snapshot(self, snapshot: ExecutionEvidenceSnapshot) -> EvalEvidenceResult:
+        run = snapshot.run
+        return self._available(
+            SkillEvalEvidence(
+                session_id=run.session_id,
+                run_id=run.run_id,
+                active_skill=run.active_skill,
+                active_skill_definition_hash=run.active_skill_definition_hash,
+                selection_source=run.selection_source,
+                activation_revision=run.activation_revision,
+                attempted_skills=run.attempted_skills,
+                transitions=(),
+            ),
+            source_component=EvalEvidenceSource.RUN_CONTEXT,
+            contract_version=RUNTIME_CONTRACT_VERSION,
+            source_session_id=run.session_id,
+            source_run_id=run.run_id,
+            record_count=0,
+        )
+
     def tools(self, ledger: ToolCallLedger) -> EvalEvidenceResult:
         return self._available(
             ToolEvalEvidence(
@@ -553,6 +574,38 @@ class EvalEvidenceCollector:
             source_session_id=ledger.session_id,
             source_run_id=ledger.run_id,
             record_count=len(ledger.records),
+        )
+
+    def tools_snapshot(self, snapshot: ExecutionEvidenceSnapshot) -> EvalEvidenceResult:
+        return self._available(
+            ToolEvalEvidence(
+                session_id=snapshot.run.session_id,
+                run_id=snapshot.run_id,
+                tool_calls=tuple(
+                    ToolCallEvalEvidence(
+                        tool_call_id=item.tool_call_id,
+                        step_id=item.step_id,
+                        parent_model_call_id="",
+                        tool_name=item.tool_name,
+                        normalized_arguments_hash=item.arguments_digest,
+                        permission_classification=item.permission_classification,
+                        risk_classification=item.risk_classification,
+                        side_effect_class=item.side_effect_class.value,
+                        status=item.lifecycle_status,
+                        result_ok=item.result_ok,
+                        error_code=item.error_code,
+                        artifact_ids=item.artifact_ids,
+                        approval_had_grant=item.approval_had_grant,
+                        execution_had_permit=item.execution_had_permit,
+                    )
+                    for item in snapshot.tool_calls
+                ),
+            ),
+            source_component=EvalEvidenceSource.TOOL_CALL_LEDGER,
+            contract_version=RUNTIME_CONTRACT_VERSION,
+            source_session_id=snapshot.run.session_id,
+            source_run_id=snapshot.run_id,
+            record_count=len(snapshot.tool_calls),
         )
 
     def recovery(self, assessment: RecoveryAssessment) -> EvalEvidenceResult:
@@ -608,6 +661,28 @@ class EvalEvidenceCollector:
             record_count=len(context.steps),
         )
 
+    def runtime_snapshot(self, snapshot: ExecutionEvidenceSnapshot) -> EvalEvidenceResult:
+        run = snapshot.run
+        return self._available(
+            RuntimeEvalEvidence(
+                session_id=run.session_id,
+                run_id=run.run_id,
+                status=run.status,
+                termination_reason_code=run.terminal_reason,
+                success=run.success,
+                final_answer_present=run.final_output is not None,
+                step_count=run.step_count,
+                tool_call_count=run.tool_call_count,
+                checkpoint_count=run.checkpoint_count,
+                artifact_count=run.artifact_count,
+            ),
+            source_component=EvalEvidenceSource.RUN_CONTEXT,
+            contract_version=RUNTIME_CONTRACT_VERSION,
+            source_session_id=run.session_id,
+            source_run_id=run.run_id,
+            record_count=run.step_count,
+        )
+
     def checkpoints(
         self,
         verification: CheckpointChainVerification,
@@ -633,6 +708,31 @@ class EvalEvidenceCollector:
             source_session_id=verification.session_id,
             source_run_id=verification.run_id,
             record_count=verification.checkpoint_count,
+        )
+
+    def checkpoints_snapshot(self, snapshot: ExecutionEvidenceSnapshot) -> EvalEvidenceResult:
+        checkpoint = snapshot.checkpoint
+        return self._available(
+            CheckpointEvalEvidence(
+                run_id=checkpoint.run_id,
+                session_id=snapshot.run.session_id,
+                chain_valid=checkpoint.valid,
+                checkpoint_count=checkpoint.checkpoint_count,
+                first_sequence=checkpoint.first_sequence,
+                latest_sequence=checkpoint.latest_sequence,
+                latest_boundary=(
+                    checkpoint.latest_boundary.value
+                    if checkpoint.latest_boundary is not None
+                    else None
+                ),
+                schema_versions=checkpoint.schema_versions,
+                issue_codes=checkpoint.error_codes,
+            ),
+            source_component=EvalEvidenceSource.CHECKPOINT,
+            contract_version=CHECKPOINT_EVIDENCE_CONTRACT_VERSION,
+            source_session_id=snapshot.run.session_id,
+            source_run_id=checkpoint.run_id,
+            record_count=checkpoint.checkpoint_count,
         )
 
     def memory_extraction(

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,16 +31,13 @@ from minicode.runtime.recovery_models import (
     CheckpointChainVerification,
     RecoveryAssessment,
 )
+from minicode.runtime.evidence import ExecutionEvidenceSnapshot, RuntimeEvidenceError
 from minicode.runtime.run_context import RunContext
 from minicode.runtime.session import RuntimeSession
 from minicode.runtime.tool_ledger import SideEffectClass
 from minicode.security.approval import canonical_arguments_hash
 from minicode.security.models import PermissionLevel
-from minicode.trace.schema import TraceCodec
-from minicode.trace.validation import (
-    TelemetryContractValidator,
-    TelemetryValidationReport,
-)
+from minicode.trace.validation import TelemetryValidationReport
 
 
 class EvalAdapterError(ValueError):
@@ -87,6 +83,8 @@ class AgentAdapterObservation:
     adapter_id: EvalAdapterId
     workspace: Path
     agent_run: AgentRun
+    evidence: ExecutionEvidenceSnapshot
+    # Compatibility metadata; post-run Eval truth is the Runtime snapshot.
     run_context: RunContext
     checkpoint_verification: CheckpointChainVerification
     telemetry: TelemetryValidationReport
@@ -407,32 +405,36 @@ def _execute_agent(
             "runtime_evidence_unavailable",
             "Agent did not retain RunContext evidence.",
         )
-    recovery = RunRecoveryService(agent.workspace)
-    checkpoint_verification = recovery.verify_checkpoint_chain(agent_run.run_id)
-    checkpoint_snapshots = tuple(
-        agent.session.checkpoint_store.list_for_run(agent_run.run_id)
-    )
-    trace_events = tuple(
-        TraceCodec().decode_line(line)
-        for line in agent.trace.path.read_text(encoding="utf-8").splitlines()
-    )
-    telemetry = TelemetryContractValidator().validate(
-        trace_events,
-        context=context,
-        checkpoints=checkpoint_snapshots,
-    )
-    with sqlite3.connect(agent.store.db_path) as connection:
-        persisted_memory_count = int(
-            connection.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+    try:
+        evidence = agent.evidence_snapshot(agent_run)
+    except RuntimeEvidenceError as exc:
+        raise EvalAdapterError(exc.code, str(exc)) from exc
+    if evidence.telemetry is None:
+        raise EvalAdapterError(
+            "runtime_evidence_unavailable",
+            "Runtime telemetry evidence is unavailable.",
         )
+    checkpoint = evidence.checkpoint
+    checkpoint_verification = CheckpointChainVerification(
+        run_id=checkpoint.run_id,
+        session_id=evidence.run.session_id,
+        checkpoint_count=checkpoint.checkpoint_count,
+        first_sequence=checkpoint.first_sequence,
+        latest_sequence=checkpoint.latest_sequence,
+        latest_checkpoint_id=checkpoint.latest_checkpoint_id,
+        latest_boundary=(checkpoint.latest_boundary.value if checkpoint.latest_boundary else None),
+        schema_versions=checkpoint.schema_versions,
+        valid=checkpoint.valid,
+    )
     return AgentAdapterObservation(
         adapter_id=adapter_id,
         workspace=agent.workspace,
         agent_run=agent_run,
+        evidence=evidence,
         run_context=context,
         checkpoint_verification=checkpoint_verification,
-        telemetry=telemetry,
-        persisted_memory_count=persisted_memory_count,
+        telemetry=evidence.telemetry,
+        persisted_memory_count=evidence.persisted_memory_count or 0,
         trace_path=agent.trace.path,
         checkpoint_store_path=agent.session.checkpoint_store.db_path,
         artifact_store_path=agent.artifact_store.root,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from minicode.collaboration.coordinator import CollaborationCoordinator
@@ -21,6 +21,8 @@ from minicode.persistence import (
 from minicode.runtime.commands import SlashCommandRegistry
 from minicode.runtime.checkpoints import SQLiteCheckpointStore
 from minicode.runtime.run_lease import RunLeaseManager
+from minicode.runtime.evidence import RuntimeEvidenceReader
+from minicode.runtime.recovery import RunRecoveryService
 from minicode.runtime.config import ProjectConfig, ProjectConfigLoader
 from minicode.runtime.hooks import HookManager
 from minicode.runtime.models import RuntimeSessionState
@@ -30,6 +32,8 @@ from minicode.skills.registry import SkillRegistry
 from minicode.skills.router import SkillRouter
 from minicode.tools.registry import ToolRegistry, create_default_registry
 from minicode.trace.logger import JSONLTraceLogger
+from minicode.trace.schema import TraceCodec
+from minicode.trace.validation import TelemetryContractValidator
 from minicode.agent.state import new_session_id
 from minicode.execution.sandbox import HardenedSubprocessSandbox
 from minicode.execution.gateway import AuthorizedExecutionGateway
@@ -70,6 +74,42 @@ class RuntimeSession:
     execution_gateway: AuthorizedExecutionGateway
     checkpoint_store: SQLiteCheckpointStore
     run_lease_manager: RunLeaseManager
+    evidence_reader: RuntimeEvidenceReader = field(init=False)
+
+    def __post_init__(self) -> None:
+        recovery = RunRecoveryService(self.workspace, redactor=self.redactor)
+        self.evidence_reader = RuntimeEvidenceReader(
+            checkpoint_reader=recovery.verify_checkpoint_chain,
+            telemetry_reader=self._read_telemetry,
+            memory_count_reader=self._count_persisted_memories,
+        )
+
+    def _read_telemetry(self, context):
+        try:
+            events = tuple(
+                TraceCodec().decode_line(line)
+                for line in self.trace.path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            )
+            checkpoints = tuple(
+                self.checkpoint_store.list_for_run(context.state.run_id)
+            )
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("Runtime telemetry evidence is unavailable.") from exc
+        return TelemetryContractValidator().validate(
+            events,
+            context=context,
+            checkpoints=checkpoints,
+        )
+
+    def _count_persisted_memories(self, run_id: str) -> int:
+        del run_id
+        return len(
+            self.memory_store.list_records(
+                include_inactive=True,
+                limit=1_000_000,
+            )
+        )
 
     @classmethod
     def create(
