@@ -1,0 +1,41 @@
+# MiniCode runtime state
+.minicode/
+
+# Python
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+*.egg-info/
+build/
+dist/
+*.whl
+*.tar.gz
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# macOS
+.DS_Store
+
+# Browser/runtime captures
+.playwright-cli/
+output/
+
+# Local-only project history and generated Eval output
+.local-archive/
+reports/
+
+# Coverage
+.coverage
+htmlcov/
+coverage.xml

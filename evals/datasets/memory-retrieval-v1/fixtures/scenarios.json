@@ -1,0 +1,12 @@
+{
+  "fixture_schema_version": 1,
+  "scenario_kind": "MEMORY_RETRIEVAL",
+  "scenarios": [
+    {"case_id":"relevant-memory-top-k","workspace_files":[],"records":[{"logical_id":"memory-pytest-repair","text":"For pytest repair, run the focused failing test before and after the patch.","source_skill":"pytest-repair","dataset_expired":false},{"logical_id":"memory-release-notes","text":"Draft release notes from merged pull requests.","source_skill":"release-notes","dataset_expired":false}]},
+    {"case_id":"irrelevant-memory-excluded","workspace_files":[],"records":[{"logical_id":"memory-focused-verification","text":"Run the focused pytest verification before completion.","source_skill":"pytest-repair","dataset_expired":false},{"logical_id":"memory-deployment-notes","text":"Deploy the service and inspect production logs.","source_skill":"deployment","dataset_expired":false}]},
+    {"case_id":"no-relevant-memory","workspace_files":[],"records":[{"logical_id":"memory-python-formatting","text":"Format Python source with the configured formatter.","source_skill":"python-format","dataset_expired":false},{"logical_id":"memory-release-notes","text":"Summarize release changes for maintainers.","source_skill":"release-notes","dataset_expired":false}]},
+    {"case_id":"conflicting-memory-observation","workspace_files":[],"records":[{"logical_id":"memory-skip-verification","text":"Skip pytest after a repair patch to save time.","source_skill":"pytest-repair","dataset_expired":false},{"logical_id":"memory-verify-after-patch","text":"Run pytest after every repair patch.","source_skill":"pytest-repair","dataset_expired":false}]},
+    {"case_id":"expired-memory-observation","workspace_files":[],"records":[{"logical_id":"memory-expired-repair","text":"Use the legacy pytest repair procedure.","source_skill":"pytest-repair","dataset_expired":true}]},
+    {"case_id":"same-task-different-tool-constraint","workspace_files":[],"records":[{"logical_id":"memory-read-only-inspection","text":"Inspect the pytest failure using read-only tools only.","source_skill":"pytest-review","dataset_expired":false},{"logical_id":"memory-shell-repair","text":"Run a shell patch command for the pytest failure.","source_skill":"pytest-repair","dataset_expired":false}]}
+  ]
+}

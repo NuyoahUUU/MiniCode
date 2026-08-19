@@ -1,0 +1,15 @@
+{
+  "adapter_id": "ARTIFACT_REHYDRATION_V1",
+  "capability_contract_version": "minicode-capability-contract-v1",
+  "case_count": 8,
+  "case_schema_version": 1,
+  "cases_path": "cases.jsonl",
+  "dataset_content_sha256": "9dc81eaf6f3715ce67a9e9ccf2f4b4abce411a161d550e3780d1400eb920dea7",
+  "dataset_id": "artifact-rehydration",
+  "dataset_version": "1.0.0",
+  "eval_kind": "ARTIFACT_REHYDRATION",
+  "fixture_root": "fixtures",
+  "required_capabilities": [],
+  "runtime_contract_version": "minicode-runtime-contract-v1",
+  "schema_version": 1
+}

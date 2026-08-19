@@ -1,0 +1,29 @@
+{
+  "capability_contract_version": "minicode-capability-contract-v1",
+  "datasets": [
+    {
+      "dataset_digest": "b66840d49c7e3cb68953cc0346575dcb38723e0cf1b9b014b91f19a5bf0f50f3",
+      "dataset_id": "context-compression",
+      "dataset_version": "1.0.0",
+      "manifest_path": "datasets/context-compression-v1/manifest.json"
+    },
+    {
+      "dataset_digest": "9dc81eaf6f3715ce67a9e9ccf2f4b4abce411a161d550e3780d1400eb920dea7",
+      "dataset_id": "artifact-rehydration",
+      "dataset_version": "1.0.0",
+      "manifest_path": "datasets/artifact-rehydration-v1/manifest.json"
+    },
+    {
+      "dataset_digest": "4449e0d5e2f4601ab7f57161a7be619832bb01041259aba1a506e95d9913ca70",
+      "dataset_id": "context-completion-parity",
+      "dataset_version": "1.0.0",
+      "manifest_path": "datasets/context-completion-parity-v1/manifest.json"
+    }
+  ],
+  "manifest_kind": "SUITE",
+  "runtime_contract_version": "minicode-runtime-contract-v1",
+  "schema_version": 1,
+  "suite_digest": "0a6e8da6283cebb826995c2626a27aaffc45298c5df3fbe1dbbdfe8dd1527ee0",
+  "suite_id": "context",
+  "suite_version": "1.0.0"
+}

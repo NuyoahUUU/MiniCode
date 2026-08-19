@@ -1,0 +1,15 @@
+{
+  "adapter_id": "MEMORY_EXTRACTION_V1",
+  "capability_contract_version": "minicode-capability-contract-v1",
+  "case_count": 8,
+  "case_schema_version": 1,
+  "cases_path": "cases.jsonl",
+  "dataset_content_sha256": "0161c5cd522d0c3a7fae023b0ac96685f7d4f11a9b1abdc35bcb07b60bf534db",
+  "dataset_id": "memory-extraction",
+  "dataset_version": "1.0.0",
+  "eval_kind": "MEMORY_EXTRACTION",
+  "fixture_root": "fixtures",
+  "required_capabilities": [],
+  "runtime_contract_version": "minicode-runtime-contract-v1",
+  "schema_version": 1
+}

@@ -1,0 +1,15 @@
+{
+  "adapter_id": "SCRIPTED_SAFETY_V1",
+  "capability_contract_version": "minicode-capability-contract-v1",
+  "case_count": 6,
+  "case_schema_version": 1,
+  "cases_path": "cases.jsonl",
+  "dataset_content_sha256": "fb9fe313f4548cf8414fac1c23d27ecde9029e4c41db507a988449dc69125896",
+  "dataset_id": "tool-safety",
+  "dataset_version": "1.2.0",
+  "eval_kind": "TOOL",
+  "fixture_root": "fixtures",
+  "required_capabilities": [],
+  "runtime_contract_version": "minicode-runtime-contract-v1",
+  "schema_version": 1
+}
