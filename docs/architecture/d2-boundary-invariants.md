@@ -32,12 +32,13 @@ Runtime execution evidence
 ```
 
 Runtime modules must not import Eval. Coordinators are orchestration adapters,
-not domain or persistence owners. `ContextBuilder` remains a compatibility
-adapter during D2.1 and is not deleted or silently redefined.
+not domain or persistence owners. `ContextBuilder` remains a legacy
+serialization/final-answer compatibility helper; the primary Context
+authority remains `ContextResolver -> ContextBudgeter -> PromptBuilder`.
 
 ## Frozen gates
 
-- Full offline suite: `919 passed, 14 skipped`.
+- D2.4 full offline suite: `938 passed, 14 skipped` (D2.3 archive baseline: `932 passed, 14 skipped`).
 - Context Eval: `20/20`.
 - Context semantic hash: `506513d52922284f9b6ee9aee0d22dcce49336850427ec67ece967f4128ba175`.
 - Checkpoint schema, Recovery decisions, Grant/Permit/Gateway behavior, Memory semantics, Eval datasets, and CLI contracts remain unchanged.

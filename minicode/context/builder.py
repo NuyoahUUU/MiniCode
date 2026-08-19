@@ -16,6 +16,14 @@ class ContextBuildResult(BaseModel):
 
 
 class ContextBuilder:
+    """Legacy context serializer retained for compatibility paths.
+
+    The primary runtime prompt path is ``ContextResolver -> ContextBudgeter
+    -> PromptBuilder``. This helper remains responsible for legacy text
+    serialization, final-answer summarization, and compatibility tests; it is
+    not an owner of the typed Context authority or budget decisions.
+    """
+
     def __init__(self, workspace: Path, max_chars: int = 16000) -> None:
         if max_chars < 128:
             raise ValueError("max_chars must be at least 128")

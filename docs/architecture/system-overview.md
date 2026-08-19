@@ -236,7 +236,10 @@ Commands do not bypass the agent. They are translated into normal tasks and then
 - `CLAUDE.md`
 - `.minicode/instructions.md`
 
-The loaded text is injected into context by `ContextBuilder`. This provides a simple version of repository-specific agent guidance without requiring a real model provider.
+The loaded text is discovered by the project-rule resolver and represented as
+typed sections by `ContextResolver`. `ContextBuilder` remains a legacy
+serialization and compatibility helper for older text-oriented paths; it is
+not the primary Context authority and does not make budget decisions.
 
 ## Lifecycle Hooks
 
@@ -331,9 +334,11 @@ Trace records both:
 - `raw_output_artifact_id`
 - `compressed_observation`
 
-After per-result compression, `ContextBuilder` applies a second, multi-turn
-budget. It preserves task, workspace, and approval state, then selects tool
-observations from newest to oldest. Selected observations are restored to
+The primary runtime path resolves typed sections, applies the single
+`ContextBudgeter` selection pass, and serializes through `PromptBuilder`.
+`ContextBuilder` may still apply its legacy text-oriented multi-turn budget
+for compatibility callers and final-answer summaries. It is not consulted by
+the primary prompt assembly path. Selected observations are restored to
 chronological order; dropped step indexes and the final context size are
 recorded in `context_built` trace events. This prevents a simple head slice
 from discarding the most recent tool result.
