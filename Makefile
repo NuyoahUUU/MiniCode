@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-.PHONY: install test demo clean
+.PHONY: install test demo demo-recovery eval clean
 
 install:
 	python -m pip install -e ".[dev]"
@@ -9,33 +9,21 @@ test:
 	pytest
 
 demo:
+	python examples/demo_runtime.py
+
+demo-recovery:
+	python examples/demo_recovery_safety.py
+
+eval:
 	@set -euo pipefail; \
-	tmp_dir=$$(mktemp -d); \
-	cp -R examples/buggy_project "$$tmp_dir/buggy_project"; \
-	cd "$$tmp_dir/buggy_project"; \
-	git init >/dev/null; \
-	git add .; \
-	echo "Demo workspace: $$tmp_dir/buggy_project"; \
-	echo "Step 1: verify the project starts with a failing pytest suite"; \
-	if python -m pytest -q >/tmp/minicode_demo_before.log 2>&1; then \
-		echo "Expected the demo project to fail before repair, but it passed."; \
-		cat /tmp/minicode_demo_before.log; \
-		exit 1; \
-	else \
-		grep -E "failed|passed" /tmp/minicode_demo_before.log | tail -n 1; \
-	fi; \
-	echo ""; \
-	echo "Step 2: run MiniCode repair loop"; \
-	minicode run "fix failing pytest" --yes; \
-	echo ""; \
-	echo "Step 3: verify pytest now passes"; \
-	python -m pytest -q; \
-	echo ""; \
-	echo "Artifacts:"; \
-	minicode artifacts list; \
-	echo ""; \
-	echo "Memories:"; \
-	minicode memory list
+	eval_workspace=$$(mktemp -d); \
+	eval_workspace=$$(cd "$$eval_workspace" && pwd -P); \
+	trap 'rm -rf "$$eval_workspace"' EXIT; \
+	mkdir -p "$$eval_workspace/reports"; \
+	python -m minicode eval run evals/core-safety-suite-v1.json \
+		--workspace "$$eval_workspace" --output reports/core-safety.json; \
+	python -m minicode eval verify-report \
+		"$$eval_workspace/reports/core-safety.json"
 
 clean:
 	rm -rf .minicode .pytest_cache minicode.egg-info build dist

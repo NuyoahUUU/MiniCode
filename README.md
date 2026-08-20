@@ -22,16 +22,19 @@ python -m pip install -e ".[dev]"
 python -m minicode --help
 ```
 
-Run the repair demo:
+Run the public V1 demos:
 
 ```bash
 make demo
+make demo-recovery
+make eval
 ```
 
-The demo copies `examples/buggy_project/` into a temporary workspace, runs the
-offline repair flow, verifies pytest, and prints generated artifact and memory
-records. Runtime state is stored in the workspace's ignored `.minicode/`
-directory.
+`make demo` runs the deterministic repair flow in a temporary workspace and
+prints a concise Runtime Evidence projection. `make demo-recovery` runs the
+existing recovery-safety contract and shows how `UNKNOWN_EFFECT` blocks an
+unsafe retry. `make eval` runs and verifies the canonical deterministic safety
+report in a private temporary workspace.
 
 ## Capabilities
 
@@ -91,16 +94,6 @@ python -m pytest -q
 
 Live-provider tests are marked and remain disabled unless explicitly enabled.
 They are not part of the offline release gate.
-
-Run a canonical deterministic suite into a temporary workspace:
-
-```bash
-eval_workspace="$(mktemp -d)"
-python -m minicode eval run evals/core-safety-suite-v1.json \
-  --workspace "$eval_workspace" --output reports/core-safety.json
-python -m minicode eval verify-report \
-  "$eval_workspace/reports/core-safety.json"
-```
 
 Eval reports are run output. They are intentionally ignored unless a specific
 canonical artifact is promoted and reviewed.
