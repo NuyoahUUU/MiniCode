@@ -750,45 +750,48 @@ class MemoryStore:
         limit: int = 5,
         *,
         scope: str | None = None,
+        memory_types: set[MemoryType] | None = None,
     ) -> list[MemorySearchResult]:
-        terms = _query_terms(query)
-        if not terms:
-            return []
+        from minicode.memory.scoring import MemoryScorer
+
+        scorer = MemoryScorer()
         results: list[MemorySearchResult] = []
-        for memory in self.list_memory(limit=1000):
-            if scope is not None and memory.scope not in {"global", scope}:
+        for memory in self.list_memory(
+            limit=1000,
+            memory_types=memory_types,
+            scope=scope,
+        ):
+            scored = scorer.score(memory, query, scope=scope)
+            if query.strip() and not scored.matched_terms:
                 continue
-            text = " ".join(
-                [memory.title, memory.content, " ".join(memory.tags)]
-            ).lower()
-            matched = [term for term in terms if term in text]
-            if not matched:
-                continue
-            score = float(len(matched) * 3)
-            score += min(memory.confidence, 1.0)
-            if any(term in memory.title.lower() for term in matched):
-                score += 2.0
-            if any(term in memory.tags for term in matched):
-                score += 1.0
-            if scope is not None and memory.scope == scope:
-                score += 1.0
             results.append(
                 MemorySearchResult(
                     memory=memory,
-                    score=score,
-                    matched_terms=matched,
+                    score=scored.total,
+                    matched_terms=list(scored.matched_terms),
                 )
             )
-        results.sort(key=lambda item: item.memory.updated_at, reverse=True)
-        results.sort(key=lambda item: item.score, reverse=True)
-        return results[:limit]
+        return sorted(
+            results,
+            key=lambda item: (item.score, item.memory.updated_at),
+            reverse=True,
+        )[:limit]
 
-    def list_memory(self, limit: int = 50) -> list[MemoryRecord]:
-        return [
+    def list_memory(
+        self,
+        limit: int = 50,
+        *,
+        memory_types: set[MemoryType] | None = None,
+        scope: str | None = None,
+    ) -> list[MemoryRecord]:
+        records = [
             item
             for item in self.list_records(include_inactive=False)
             if item.status is MemoryStatus.ACTIVE
-        ][:limit]
+            and (memory_types is None or item.memory_type in memory_types)
+            and (scope is None or item.scope in {"global", scope})
+        ]
+        return records[:limit]
 
     def list_records(self, *, include_inactive: bool = True, limit: int = 1000) -> list[MemoryRecord]:
         records = [

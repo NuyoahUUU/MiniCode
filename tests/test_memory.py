@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import subprocess
 
@@ -9,7 +10,8 @@ from minicode.agent.loop import Agent
 from minicode.agent.models import AgentStep, ToolCall, ToolResult
 from minicode.cli import app
 from minicode.memory.extractor import MemoryExtractor
-from minicode.memory.models import MemoryCandidate
+from minicode.memory.models import MemoryCandidate, MemorySourceKind, MemoryType
+from minicode.memory.scoring import MemoryScorer
 from minicode.memory.store import MemoryStore, SQLiteStore
 
 
@@ -17,6 +19,69 @@ def _memory_store(tmp_path):
     sqlite_store = SQLiteStore(tmp_path)
     sqlite_store.initialize()
     return MemoryStore(sqlite_store)
+
+
+def test_memory_scorer_combines_relevance_confidence_importance_and_scope(tmp_path):
+    store = _memory_store(tmp_path)
+    current = store.add_memory(
+        MemoryCandidate(
+            memory_type=MemoryType.USER_PREFERENCE,
+            title="response preference",
+            content="Prefer concise Chinese answers.",
+            tags=["concise", "chinese"],
+            source_trace_id="conversation",
+            confidence=1.0,
+            importance=0.9,
+            semantic_key="preference:response-style",
+            scope="project:minicode",
+            source_kind=MemorySourceKind.CONVERSATION_EXPLICIT,
+        )
+    )
+    other = store.add_memory(
+        MemoryCandidate(
+            memory_type=MemoryType.USER_PREFERENCE,
+            title="response preference",
+            content="Prefer verbose English answers.",
+            tags=["verbose", "english"],
+            source_trace_id="conversation",
+            confidence=1.0,
+            importance=0.9,
+            semantic_key="preference:response-style",
+            scope="project:other",
+            source_kind=MemorySourceKind.CONVERSATION_EXPLICIT,
+        )
+    )
+
+    results = store.search_memory(
+        "concise Chinese answers",
+        scope="project:minicode",
+        memory_types={MemoryType.USER_PREFERENCE},
+    )
+
+    assert [item.memory.id for item in results] == [current.id]
+    assert other.id not in [item.memory.id for item in results]
+    assert 0.0 <= results[0].score <= 1.2
+
+
+def test_mark_used_updates_only_active_selected_memories(tmp_path):
+    store = _memory_store(tmp_path)
+    active = store.add_memory(
+        MemoryCandidate(
+            memory_type=MemoryType.USER_FACT,
+            title="user fact",
+            content="The user writes Python.",
+            tags=["python"],
+            source_trace_id="conversation",
+            confidence=1.0,
+        )
+    )
+    used_at = "2026-08-20T08:00:00+00:00"
+
+    store.mark_used([active.id], used_at=used_at)
+    record = {item.id: item for item in store.list_records()}[active.id]
+
+    assert record.use_count == 1
+    assert record.last_used_at == used_at
 
 
 def test_memory_store_add_search_list_delete(tmp_path):
