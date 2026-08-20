@@ -186,6 +186,84 @@ def test_fallback_llm_delegates_memory_analysis_to_primary():
     assert analysis.operation is MemoryOperation.INSPECT
 
 
+@pytest.mark.parametrize("finish_reason", ["length", "tool_calls"])
+def test_memory_analysis_rejects_incomplete_provider_responses(finish_reason):
+    from minicode.llm.base import MemoryAnalysisInvalid, parse_memory_analysis
+
+    with pytest.raises(MemoryAnalysisInvalid, match="finish reason"):
+        parse_memory_analysis(
+            {
+                "choices": [
+                    {
+                        "finish_reason": finish_reason,
+                        "message": {
+                            "content": (
+                                '{"operation":"none","query":null,'
+                                '"category":"all","candidates":[]}'
+                            )
+                        },
+                    }
+                ]
+            }
+        )
+
+
+def test_memory_analysis_rejects_an_empty_tool_calls_envelope():
+    from minicode.llm.base import MemoryAnalysisInvalid, parse_memory_analysis
+
+    with pytest.raises(MemoryAnalysisInvalid, match="invalid tools"):
+        parse_memory_analysis(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": (
+                                '{"operation":"none","query":null,'
+                                '"category":"all","candidates":[]}'
+                            ),
+                            "tool_calls": [],
+                        },
+                    }
+                ]
+            }
+        )
+
+
+@pytest.mark.parametrize("error_type", ["invalid", "unavailable"])
+def test_fallback_llm_preserves_memory_analysis_errors_without_fallback(error_type):
+    from minicode.llm.base import (
+        MemoryAnalysisInvalid,
+        MemoryAnalysisUnavailable,
+    )
+    from minicode.llm.factory import FallbackLLM
+
+    exception_type = (
+        MemoryAnalysisInvalid if error_type == "invalid" else MemoryAnalysisUnavailable
+    )
+
+    class FailingMemoryLLM(_AnswerLLM):
+        def analyze_memory(self, task, answer=None):
+            del task, answer
+            raise exception_type("primary memory analysis error")
+
+    class FallbackMemoryLLM(_AnswerLLM):
+        calls = 0
+
+        def analyze_memory(self, task, answer=None):
+            del task, answer
+            self.calls += 1
+            return MemoryAnalysis(operation=MemoryOperation.NONE)
+
+    fallback = FallbackMemoryLLM()
+    llm = FallbackLLM(primary=FailingMemoryLLM(), fallback=fallback)
+
+    with pytest.raises(exception_type, match="primary memory analysis error"):
+        llm.analyze_memory("remember a preference")
+
+    assert fallback.calls == 0
+
+
 def test_rule_based_llm_classifies_explicit_memory_directives():
     from minicode.llm.fake import RuleBasedLLM
 
@@ -193,6 +271,16 @@ def test_rule_based_llm_classifies_explicit_memory_directives():
 
     assert llm.classify_intent("请记住我偏好简洁回答") == "memory"
     assert llm.classify_intent("忘记我的回答偏好") == "memory"
+
+
+def test_rule_based_memory_analysis_ignores_explicit_temporary_directives():
+    from minicode.llm.fake import RuleBasedLLM
+
+    analysis = RuleBasedLLM().analyze_memory(
+        "please remember this run uses port 8080"
+    )
+
+    assert analysis.operation is MemoryOperation.NONE
 
 
 def test_runtime_session_selects_kimi_without_serializing_key(tmp_path):

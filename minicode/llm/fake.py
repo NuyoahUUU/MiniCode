@@ -42,6 +42,13 @@ class RuleBasedLLM(BaseLLM):
         if not candidates:
             return MemoryAnalysis(operation=MemoryOperation.NONE)
         candidate = candidates[0]
+        if candidate.memory_type not in {
+            MemoryType.USER_FACT,
+            MemoryType.USER_PREFERENCE,
+            MemoryType.PROJECT_DECISION,
+            MemoryType.LONG_LIVED_CONSTRAINT,
+        }:
+            return MemoryAnalysis(operation=MemoryOperation.NONE)
         if candidate.status is MemoryStatus.FORGOTTEN:
             return MemoryAnalysis(
                 operation=MemoryOperation.FORGET,

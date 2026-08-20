@@ -99,8 +99,12 @@ def _single_json_content(
     choice = choices[0]
     if not isinstance(choice, dict):
         raise error_type("Response choice was not an object.")
+    if choice.get("finish_reason") not in {None, "stop"}:
+        raise error_type("Response finish reason was not complete.")
     message = choice.get("message")
-    if not isinstance(message, dict) or message.get("tool_calls"):
+    if not isinstance(message, dict) or any(
+        key in message for key in ("tool_calls", "function_call", "tool_call_id")
+    ):
         raise error_type("Response contained invalid tools.")
     content = message.get("content")
     if not isinstance(content, str) or not content.strip():
