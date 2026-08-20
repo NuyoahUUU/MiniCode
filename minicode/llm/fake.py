@@ -4,6 +4,8 @@ import json
 import re
 from typing import Any
 
+from pydantic import ValidationError
+
 from minicode.agent.models import AgentStep, LLMResponse, ToolCall
 from minicode.agent.planner import PlannerState
 from minicode.context.builder import ContextBuilder
@@ -49,27 +51,30 @@ class RuleBasedLLM(BaseLLM):
             MemoryType.LONG_LIVED_CONSTRAINT,
         }:
             return MemoryAnalysis(operation=MemoryOperation.NONE)
-        if candidate.status is MemoryStatus.FORGOTTEN:
-            return MemoryAnalysis(
-                operation=MemoryOperation.FORGET,
-                query=candidate.content,
-                category=self._memory_category(candidate.memory_type),
-            )
-        return MemoryAnalysis(
-            operation=MemoryOperation.REMEMBER,
-            category=self._memory_category(candidate.memory_type),
-            candidates=[
-                MemoryAnalysisCandidate(
-                    memory_type=MemoryType(candidate.memory_type),
-                    content=candidate.content,
-                    semantic_key=candidate.semantic_key,
-                    scope=candidate.scope,
-                    confidence=1.0,
-                    importance=candidate.importance,
-                    explicit=True,
+        try:
+            if candidate.status is MemoryStatus.FORGOTTEN:
+                return MemoryAnalysis(
+                    operation=MemoryOperation.FORGET,
+                    query=candidate.content,
+                    category=self._memory_category(candidate.memory_type),
                 )
-            ],
-        )
+            return MemoryAnalysis(
+                operation=MemoryOperation.REMEMBER,
+                category=self._memory_category(candidate.memory_type),
+                candidates=[
+                    MemoryAnalysisCandidate(
+                        memory_type=MemoryType(candidate.memory_type),
+                        content=candidate.content,
+                        semantic_key=candidate.semantic_key,
+                        scope=candidate.scope,
+                        confidence=1.0,
+                        importance=candidate.importance,
+                        explicit=True,
+                    )
+                ],
+            )
+        except ValidationError:
+            return MemoryAnalysis(operation=MemoryOperation.NONE)
 
     @staticmethod
     def _memory_category(memory_type: MemoryType | str) -> MemoryCategory:

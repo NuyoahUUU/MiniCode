@@ -99,7 +99,7 @@ def _single_json_content(
     choice = choices[0]
     if not isinstance(choice, dict):
         raise error_type("Response choice was not an object.")
-    if choice.get("finish_reason") not in {None, "stop"}:
+    if choice.get("finish_reason") != "stop":
         raise error_type("Response finish reason was not complete.")
     message = choice.get("message")
     if not isinstance(message, dict) or any(

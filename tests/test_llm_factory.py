@@ -186,26 +186,23 @@ def test_fallback_llm_delegates_memory_analysis_to_primary():
     assert analysis.operation is MemoryOperation.INSPECT
 
 
-@pytest.mark.parametrize("finish_reason", ["length", "tool_calls"])
+@pytest.mark.parametrize("finish_reason", ["length", "tool_calls", None, "missing"])
 def test_memory_analysis_rejects_incomplete_provider_responses(finish_reason):
     from minicode.llm.base import MemoryAnalysisInvalid, parse_memory_analysis
 
+    choice = {
+        "message": {
+            "content": (
+                '{"operation":"none","query":null,'
+                '"category":"all","candidates":[]}'
+            )
+        },
+    }
+    if finish_reason != "missing":
+        choice["finish_reason"] = finish_reason
+
     with pytest.raises(MemoryAnalysisInvalid, match="finish reason"):
-        parse_memory_analysis(
-            {
-                "choices": [
-                    {
-                        "finish_reason": finish_reason,
-                        "message": {
-                            "content": (
-                                '{"operation":"none","query":null,'
-                                '"category":"all","candidates":[]}'
-                            )
-                        },
-                    }
-                ]
-            }
-        )
+        parse_memory_analysis({"choices": [choice]})
 
 
 def test_memory_analysis_rejects_an_empty_tool_calls_envelope():
@@ -279,6 +276,14 @@ def test_rule_based_memory_analysis_ignores_explicit_temporary_directives():
     analysis = RuleBasedLLM().analyze_memory(
         "please remember this run uses port 8080"
     )
+
+    assert analysis.operation is MemoryOperation.NONE
+
+
+def test_rule_based_memory_analysis_ignores_oversized_explicit_directives():
+    from minicode.llm.fake import RuleBasedLLM
+
+    analysis = RuleBasedLLM().analyze_memory("please remember " + "x" * 1001)
 
     assert analysis.operation is MemoryOperation.NONE
 
