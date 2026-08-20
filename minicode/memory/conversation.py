@@ -117,7 +117,11 @@ class ConversationMemoryService:
             (MemoryCategory.PROJECT, "项目记忆"),
             (MemoryCategory.WORKFLOW, "流程记忆"),
         )
-        selected = set(sections) if category is MemoryCategory.ALL else {category}
+        selected = (
+            {section for section, _ in sections}
+            if category is MemoryCategory.ALL
+            else {category}
+        )
         lines: list[str] = []
         for section, label in sections:
             if section not in selected:

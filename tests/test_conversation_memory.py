@@ -191,6 +191,16 @@ def test_workflow_inspection_is_categorized_but_chat_context_excludes_it(tmp_pat
     assert "Run focused tests before patching." not in service.context_for("你好").text
 
 
+def test_all_category_renders_each_memory_section(tmp_path):
+    service = _service(tmp_path)
+
+    rendered = service.render_category(MemoryCategory.ALL)
+
+    assert "个人记忆:" in rendered
+    assert "项目记忆:" in rendered
+    assert "流程记忆:" in rendered
+
+
 def test_analysis_failure_is_auxiliary_and_writes_nothing(tmp_path):
     service = _service(tmp_path)
 
