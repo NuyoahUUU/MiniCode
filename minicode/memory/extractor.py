@@ -59,19 +59,11 @@ class MemoryExtractor:
         remember = _REMEMBER_RE.search(task)
         if remember:
             fact = remember.group(1).strip().rstrip(".")
-            ephemeral = bool(_EPHEMERAL_RE.search(fact))
-            return [
-                self._fact_candidate(
-                    fact,
-                    source_trace_id=source_trace_id,
-                    status=(
-                        MemoryStatus.CANDIDATE
-                        if ephemeral
-                        else MemoryStatus.APPROVED
-                    ),
-                    ephemeral=ephemeral,
-                )
-            ]
+            candidate = self.explicit_candidate(
+                fact,
+                source_trace_id=source_trace_id,
+            )
+            return [candidate] if candidate is not None else []
 
         tools = self._tools_used(steps)
         if not tools:
@@ -130,6 +122,22 @@ class MemoryExtractor:
     @staticmethod
     def _tools_used(steps: list[AgentStep]) -> list[str]:
         return [step.tool_call.name for step in steps if step.tool_call]
+
+    @staticmethod
+    def explicit_candidate(
+        fact: str,
+        *,
+        source_trace_id: str = "conversation",
+    ) -> MemoryCandidate | None:
+        if _SECRET_RE.search(fact):
+            return None
+        ephemeral = bool(_EPHEMERAL_RE.search(fact))
+        return MemoryExtractor._fact_candidate(
+            fact.strip().rstrip("."),
+            source_trace_id=source_trace_id,
+            status=MemoryStatus.CANDIDATE if ephemeral else MemoryStatus.APPROVED,
+            ephemeral=ephemeral,
+        )
 
     @staticmethod
     def _fact_candidate(

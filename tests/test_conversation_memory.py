@@ -1,0 +1,233 @@
+import pytest
+
+from minicode.llm.base import MemoryAnalysisUnavailable
+from minicode.memory.conversation import ConversationMemoryService
+from minicode.memory.models import (
+    MemoryAnalysis,
+    MemoryAnalysisCandidate,
+    MemoryCategory,
+    MemoryCandidate,
+    MemoryOperation,
+    MemorySourceKind,
+    MemoryStatus,
+    MemoryType,
+)
+from minicode.memory.store import MemoryStore, SQLiteStore
+
+
+class AnalysisLLM:
+    def __init__(self, analysis):
+        self.analysis = analysis
+
+    def analyze_memory(self, task, answer=None):
+        return self.analysis
+
+
+class UnavailableLLM:
+    def analyze_memory(self, task, answer=None):
+        raise MemoryAnalysisUnavailable("down")
+
+
+def _service(tmp_path, *, writes=True):
+    return ConversationMemoryService(
+        MemoryStore(SQLiteStore(tmp_path)),
+        project_scope="project:minicode",
+        writes_enabled=writes,
+    )
+
+
+def _explicit_preference_candidate(*, content="Prefer concise Chinese answers."):
+    return MemoryCandidate(
+        memory_type=MemoryType.USER_PREFERENCE,
+        title="Explicit user memory",
+        content=content,
+        tags=["explicit-memory", "user_preference"],
+        source_trace_id="conversation",
+        confidence=1.0,
+        importance=0.9,
+        semantic_key="preference:response-style",
+        scope="global",
+        status=MemoryStatus.APPROVED,
+        source_kind=MemorySourceKind.CONVERSATION_EXPLICIT,
+    )
+
+
+def test_explicit_remember_is_active_and_sanitized_without_trace(tmp_path):
+    analysis = MemoryAnalysis(
+        operation=MemoryOperation.REMEMBER,
+        category=MemoryCategory.PERSONAL,
+        candidates=[MemoryAnalysisCandidate(
+            memory_type=MemoryType.USER_PREFERENCE,
+            content="Prefer concise Chinese answers.",
+            semantic_key="preference:response-style",
+            scope="global",
+            confidence=1.0,
+            importance=0.9,
+            explicit=True,
+        )],
+    )
+    service = _service(tmp_path)
+
+    result = service.handle_memory_request("记住我偏好简洁中文", AnalysisLLM(analysis))
+
+    records = service.store.list_memory()
+    assert result.handled is True
+    assert records[0].status.value == "ACTIVE"
+    assert records[0].source_kind is MemorySourceKind.CONVERSATION_EXPLICIT
+    assert records[0].source_trace_id == "conversation"
+    assert not (tmp_path / ".minicode" / "traces").exists()
+
+
+def test_implicit_learning_requires_repeated_observation(tmp_path):
+    analysis = MemoryAnalysis(
+        operation=MemoryOperation.NONE,
+        candidates=[MemoryAnalysisCandidate(
+            memory_type=MemoryType.USER_FACT,
+            content="The user writes Python.",
+            semantic_key="fact:language-python",
+            scope="global",
+            confidence=0.72,
+            importance=0.7,
+            explicit=False,
+        )],
+    )
+    service = _service(tmp_path)
+    llm = AnalysisLLM(analysis)
+
+    service.learn_from_turn("I mainly write Python", "Understood.", llm)
+    first = service.store.list_records()[0]
+    service.learn_from_turn("Python is my main language", "Understood.", llm)
+    second = service.store.list_records()[0]
+
+    assert first.status.value == "CANDIDATE"
+    assert second.status.value == "ACTIVE"
+    assert second.observation_count == 2
+
+
+def test_no_memory_mode_allows_reads_but_blocks_all_writes(tmp_path):
+    writable = _service(tmp_path)
+    writable.store.add_memory(_explicit_preference_candidate())
+    readonly = _service(tmp_path, writes=False)
+
+    assert "Prefer concise Chinese answers." in readonly.context_for("你好").text
+    result = readonly.handle_memory_request(
+        "忘记我的回答偏好",
+        AnalysisLLM(MemoryAnalysis(
+            operation=MemoryOperation.FORGET,
+            query="response-style",
+            category=MemoryCategory.PERSONAL,
+        )),
+    )
+
+    assert result.changed_records == ()
+    assert readonly.store.list_memory()
+    assert readonly.store.list_memory()[0].use_count == 0
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        "The API key is sk-test-placeholder.",
+        "Use temporary port 9000 for this run.",
+    ],
+)
+def test_implicit_secret_and_ephemeral_facts_are_rejected(tmp_path, fact):
+    analysis = MemoryAnalysis(
+        operation=MemoryOperation.NONE,
+        candidates=[MemoryAnalysisCandidate(
+            memory_type=MemoryType.USER_FACT,
+            content=fact,
+            semantic_key="fact:unsafe",
+            scope="global",
+            confidence=0.72,
+            importance=0.7,
+            explicit=False,
+        )],
+    )
+
+    _service(tmp_path).learn_from_turn(fact, "Understood.", AnalysisLLM(analysis))
+
+    assert _service(tmp_path).store.list_records() == []
+
+
+def test_forget_requires_one_unique_match_and_creates_tombstone(tmp_path):
+    service = _service(tmp_path)
+    first = service.store.add_memory(_explicit_preference_candidate())
+    second = service.store.add_memory(
+        _explicit_preference_candidate(content="Prefer concise English answers.")
+        .model_copy(update={"semantic_key": "preference:response-length"})
+    )
+
+    ambiguous = service.forget_query("concise")
+
+    assert {item.id for item in ambiguous.choices} == {first.id, second.id}
+    assert {item.status for item in service.store.list_records()} == {MemoryStatus.ACTIVE}
+
+    forgotten = service.forget_query(first.id)
+    records = {item.id: item for item in service.store.list_records()}
+
+    assert forgotten.changed_records[0].id == first.id
+    assert records[first.id].status is MemoryStatus.FORGOTTEN
+    assert records[second.id].status is MemoryStatus.ACTIVE
+
+
+def test_workflow_inspection_is_categorized_but_chat_context_excludes_it(tmp_path):
+    service = _service(tmp_path)
+    service.store.add_memory(MemoryCandidate(
+        memory_type=MemoryType.PROCEDURAL,
+        title="workflow",
+        content="Run focused tests before patching.",
+        tags=["workflow"],
+        source_trace_id="conversation",
+        confidence=0.9,
+        semantic_key="workflow:test",
+        scope="project:minicode",
+        status=MemoryStatus.APPROVED,
+    ))
+
+    assert "Run focused tests before patching." in service.render_category(
+        MemoryCategory.WORKFLOW
+    )
+    assert "Run focused tests before patching." not in service.context_for("你好").text
+
+
+def test_analysis_failure_is_auxiliary_and_writes_nothing(tmp_path):
+    service = _service(tmp_path)
+
+    assert service.learn_from_turn("I write Python", "Understood.", UnavailableLLM()) == ()
+    assert service.store.list_records() == []
+
+
+def test_explicit_requests_require_explicit_candidates_and_normalize_scope(tmp_path):
+    service = _service(tmp_path)
+    inferred = MemoryAnalysisCandidate(
+        memory_type=MemoryType.PROJECT_DECISION,
+        content="The default branch is main.",
+        semantic_key="project:default-branch",
+        scope="global",
+        confidence=0.8,
+        importance=0.7,
+        explicit=False,
+    )
+
+    rejected = service.handle_memory_request(
+        "remember the branch",
+        AnalysisLLM(MemoryAnalysis(
+            operation=MemoryOperation.REMEMBER,
+            candidates=[inferred],
+        )),
+    )
+
+    assert rejected.changed_records == ()
+    assert service.store.list_records() == []
+
+    remembered = service.handle_memory_request(
+        "remember the branch",
+        AnalysisLLM(MemoryAnalysis(
+            operation=MemoryOperation.REMEMBER,
+            candidates=[inferred.model_copy(update={"explicit": True})],
+        )),
+    )
+
+    assert remembered.changed_records[0].scope == "project:minicode"
+    assert remembered.changed_records[0].title == "Explicit user memory"
