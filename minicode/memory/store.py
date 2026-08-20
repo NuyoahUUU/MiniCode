@@ -810,6 +810,16 @@ class MemoryStore:
     def delete_memory(self, memory_id: str) -> bool:
         return self.persistence.delete(memory_id)
 
+    def get(self, memory_id: str) -> MemoryRecord | None:
+        return next(
+            (
+                item
+                for item in self.list_records(include_inactive=True)
+                if item.id == memory_id
+            ),
+            None,
+        )
+
     def mark_used(self, memory_ids: list[str], *, used_at: str | None = None) -> None:
         self.persistence.mark_used(memory_ids, used_at or _now())
 

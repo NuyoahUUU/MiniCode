@@ -263,3 +263,37 @@ def test_memory_cli_list_search_delete(tmp_path):
     assert deleted.exit_code == 0
     assert f"Deleted memory: {record.id}" in deleted.output
     assert _memory_store(tmp_path).list_memory() == []
+
+
+def test_memory_cli_displays_scores_and_forgets_without_deleting_row(tmp_path):
+    record = _memory_store(tmp_path).add_memory(
+        MemoryCandidate(
+            memory_type="USER_PREFERENCE",
+            title="response preference",
+            content="Prefer concise answers.",
+            tags=["concise"],
+            source_trace_id="conversation",
+            confidence=1.0,
+            importance=0.9,
+            semantic_key="preference:response-style",
+            scope="global",
+        )
+    )
+    runner = CliRunner()
+
+    listed = runner.invoke(
+        app,
+        ["memory", "list", "--workspace", str(tmp_path)],
+    )
+    forgotten = runner.invoke(
+        app,
+        ["memory", "forget", record.id, "--workspace", str(tmp_path)],
+    )
+
+    assert "confidence=1.00" in listed.output
+    assert "importance=0.90" in listed.output
+    assert "uses=0" in listed.output
+    assert forgotten.exit_code == 0
+    all_rows = _memory_store(tmp_path).list_records(include_inactive=True)
+    assert all_rows[0].id == record.id
+    assert all_rows[0].status.value == "FORGOTTEN"

@@ -538,7 +538,10 @@ def list_memory(
     for memory in memories:
         tags = ",".join(memory.tags[:6])
         typer.echo(
-            f"{memory.id}\t{memory.memory_type}\t{memory.confidence:.2f}\t"
+            f"{memory.id}\t{memory.memory_type}\t"
+            f"confidence={memory.confidence:.2f}\t"
+            f"importance={memory.importance:.2f}\t"
+            f"uses={memory.use_count}\t"
             f"{tags}\t{memory.title}"
         )
 
@@ -565,9 +568,34 @@ def search_memory(
         memory = result.memory
         matches = ",".join(result.matched_terms)
         typer.echo(
-            f"{memory.id}\t{result.score:.2f}\t{matches}\t"
+            f"{memory.id}\tscore={result.score:.2f}\t"
+            f"confidence={memory.confidence:.2f}\t"
+            f"importance={memory.importance:.2f}\t{matches}\t"
             f"{memory.memory_type}\t{memory.title}"
         )
+
+
+@memory_app.command("forget")
+def forget_memory(
+    memory_id: str = typer.Argument(..., help="Exact memory id."),
+    workspace: Path = typer.Option(
+        Path.cwd(),
+        "--workspace",
+        "-w",
+        help="Repository/workspace root. Defaults to the current directory.",
+    ),
+) -> None:
+    """Forget a long-term memory while retaining its tombstone."""
+    store = MemoryStore(SQLiteStore(workspace))
+    record = store.get(memory_id)
+    if record is None:
+        typer.echo(f"Memory not found: {memory_id}", err=True)
+        raise typer.Exit(code=1)
+    forgotten = store.forget(
+        semantic_key=record.semantic_key,
+        scope=record.scope,
+    )
+    typer.echo(f"Forgot memory: {forgotten.id}")
 
 
 @memory_app.command("delete")

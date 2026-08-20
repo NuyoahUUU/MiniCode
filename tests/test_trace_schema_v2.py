@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from datetime import datetime, timezone
 
 import pytest
 from pydantic import ValidationError
+from typer.testing import CliRunner
 
+from minicode.cli import app
 from minicode.trace.logger import JSONLTraceLogger
 from minicode.trace.schema import (
     RunFailedPayload,
@@ -172,6 +175,34 @@ def test_logger_redacts_then_revalidates_typed_payload(tmp_path):
     serialized = logger.path.read_text(encoding="utf-8")
     assert "super-secret-key" not in serialized
     assert "REDACTED" in event.payload.sanitized_error_summary
+
+
+def test_conversation_and_memory_turns_create_no_trace_evidence(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setenv("MINICODE_LLM_ENABLED", "false")
+    before_traces = set((tmp_path / ".minicode" / "traces").glob("*"))
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input=(
+            "你好\n"
+            "/memory\n"
+            "记住我偏好简洁回答\n"
+            "/memory list personal\n"
+            "/exit\n"
+        ),
+    )
+
+    assert result.exit_code == 0
+    assert "Trace:" not in result.output
+    trace_dir = tmp_path / ".minicode" / "traces"
+    after_traces = set(trace_dir.glob("*")) if trace_dir.exists() else set()
+    assert after_traces == before_traces
+    with sqlite3.connect(tmp_path / ".minicode" / "minicode.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM trace_runs").fetchone()[0] == 0
 
 
 def test_event_sequence_is_strictly_monotonic(tmp_path):

@@ -84,6 +84,40 @@ Provider configuration is opt-in. Put external provider settings in the local
 `.env.local` file when intentionally configuring a provider. Never commit
 `.env.local` or provider credentials.
 
+### Adaptive memory
+
+Interactive MiniCode recalls active personal preferences and facts across CLI
+sessions. Explicit remember, correct, and forget requests update structured
+SQLite memory immediately. Stable facts inferred from ordinary conversation
+remain candidates until repeated evidence promotes them. Raw chat transcripts
+are not stored as memory.
+
+Ordinary chat and memory management do not create Agent traces. Workspace tasks
+still use the audited runtime and may learn procedural workflow memories.
+
+Inside interactive mode:
+
+```text
+/memory
+/memory list workflow
+/memory search "concise answers"
+/memory forget mem_...
+/memory delete mem_...
+```
+
+From the shell:
+
+```bash
+minicode memory list --workspace .
+minicode memory search "concise answers" --workspace .
+minicode memory forget mem_... --workspace .
+minicode memory delete mem_... --workspace .
+```
+
+Use `minicode --no-memory` to disable conversation memory writes for that
+interactive session. Active memory can still be read. `/clear` only clears the
+bounded in-process conversation history.
+
 ## Tests and Eval
 
 Run the full deterministic suite:
