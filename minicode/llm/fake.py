@@ -8,6 +8,16 @@ from minicode.agent.models import AgentStep, LLMResponse, ToolCall
 from minicode.agent.planner import PlannerState
 from minicode.context.builder import ContextBuilder
 from minicode.llm.base import BaseLLM, TextDeltaCallback
+from minicode.memory.extractor import MemoryExtractor
+from minicode.memory.models import (
+    MemoryAnalysis,
+    MemoryAnalysisCandidate,
+    MemoryCandidate,
+    MemoryCategory,
+    MemoryOperation,
+    MemoryStatus,
+    MemoryType,
+)
 from minicode.skills.intent import is_basic_greeting
 
 
@@ -18,7 +28,57 @@ class RuleBasedLLM(BaseLLM):
     model_name = None
 
     def classify_intent(self, task: str) -> str:
+        if self._explicit_memory_candidates(task):
+            return "memory"
         return "conversation" if is_basic_greeting(task) else "workspace_task"
+
+    def analyze_memory(
+        self,
+        task: str,
+        answer: str | None = None,
+    ) -> MemoryAnalysis:
+        del answer
+        candidates = self._explicit_memory_candidates(task)
+        if not candidates:
+            return MemoryAnalysis(operation=MemoryOperation.NONE)
+        candidate = candidates[0]
+        if candidate.status is MemoryStatus.FORGOTTEN:
+            return MemoryAnalysis(
+                operation=MemoryOperation.FORGET,
+                query=candidate.content,
+                category=self._memory_category(candidate.memory_type),
+            )
+        return MemoryAnalysis(
+            operation=MemoryOperation.REMEMBER,
+            category=self._memory_category(candidate.memory_type),
+            candidates=[
+                MemoryAnalysisCandidate(
+                    memory_type=MemoryType(candidate.memory_type),
+                    content=candidate.content,
+                    semantic_key=candidate.semantic_key,
+                    scope=candidate.scope,
+                    confidence=1.0,
+                    importance=candidate.importance,
+                    explicit=True,
+                )
+            ],
+        )
+
+    @staticmethod
+    def _memory_category(memory_type: MemoryType | str) -> MemoryCategory:
+        if memory_type in {MemoryType.USER_FACT, MemoryType.USER_PREFERENCE}:
+            return MemoryCategory.PERSONAL
+        return MemoryCategory.PROJECT
+
+    @staticmethod
+    def _explicit_memory_candidates(task: str) -> list[MemoryCandidate]:
+        return MemoryExtractor().extract_success(
+            task=task,
+            source_trace_id="conversation",
+            selected_skill=None,
+            steps=[],
+            final_answer="",
+        )
 
     def next_response(
         self,

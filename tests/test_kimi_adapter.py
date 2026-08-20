@@ -159,6 +159,79 @@ def test_kimi_intent_classification_returns_conversation_without_tools():
     assert "tools" not in captured["payload"]
 
 
+def test_kimi_classifies_memory_introspection_without_tools():
+    adapter_type, _, settings_type, _ = _kimi_api()
+    captured = {}
+
+    def transport(url, payload, headers, timeout):
+        captured.update(payload=payload)
+        return {
+            "choices": [
+                {
+                    "message": {"content": '{"intent":"memory"}'},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+    adapter = adapter_type(_settings(settings_type), transport=transport)
+
+    assert adapter.classify_intent("what workflow memories do you have?") == "memory"
+    assert captured["payload"]["stream"] is False
+    assert "tools" not in captured["payload"]
+
+
+@pytest.mark.parametrize(
+    "analysis_payload",
+    [
+        {
+            "operation": "none",
+            "query": None,
+            "category": "all",
+            "candidates": [],
+            "unknown": True,
+        },
+        {
+            "operation": "remember",
+            "query": None,
+            "category": "personal",
+            "candidates": [
+                {
+                    "memory_type": "USER_FACT",
+                    "content": "The user writes Python.",
+                    "semantic_key": "fact:language-python",
+                    "scope": "global",
+                    "confidence": 1.0,
+                    "importance": 0.8,
+                    "explicit": True,
+                    "unknown": True,
+                }
+            ],
+        },
+    ],
+)
+def test_kimi_rejects_memory_analysis_with_unknown_fields(analysis_payload):
+    from minicode.llm.base import MemoryAnalysisInvalid
+
+    adapter_type, _, settings_type, _ = _kimi_api()
+    adapter = adapter_type(
+        _settings(settings_type),
+        transport=lambda url, payload, headers, timeout: {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(analysis_payload)
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        },
+    )
+
+    with pytest.raises(MemoryAnalysisInvalid):
+        adapter.analyze_memory("hello", "hello")
+
+
 @pytest.mark.parametrize(
     "content",
     [

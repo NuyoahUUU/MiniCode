@@ -11,6 +11,7 @@ from minicode.agent.models import ToolCall
 from minicode.llm.claude import ClaudeAdapter
 from minicode.llm.config import LLMSettings
 from minicode.llm.kimi import LLMInvalidResponseError
+from minicode.memory.models import MemoryOperation
 
 
 def _settings(*, live: bool = False) -> LLMSettings:
@@ -145,6 +146,37 @@ def test_claude_intent_classification_returns_workspace_task_without_tools():
     adapter = ClaudeAdapter(_settings(), transport=transport)
 
     assert adapter.classify_intent("read README.md") == "workspace_task"
+    assert payloads[0]["stream"] is False
+    assert "tools" not in payloads[0]
+
+
+def test_claude_classifies_memory_introspection_without_tools():
+    payloads, transport = _recording_transport(
+        _text_response('{"intent":"memory"}')
+    )
+    adapter = ClaudeAdapter(_settings(), transport=transport)
+
+    assert adapter.classify_intent("你对我的记忆是什么") == "memory"
+    assert payloads[0]["stream"] is False
+    assert "tools" not in payloads[0]
+
+
+def test_claude_analyzes_explicit_preference_as_strict_json():
+    payloads, transport = _recording_transport(
+        _text_response(
+            '{"operation":"remember","query":null,"category":"personal",'
+            '"candidates":[{"memory_type":"USER_PREFERENCE",'
+            '"content":"Prefer concise Chinese answers.",'
+            '"semantic_key":"preference:response-style","scope":"global",'
+            '"confidence":1.0,"importance":0.9,"explicit":true}]}'
+        )
+    )
+    adapter = ClaudeAdapter(_settings(), transport=transport)
+
+    analysis = adapter.analyze_memory("记住我偏好简洁的中文回答")
+
+    assert analysis.operation is MemoryOperation.REMEMBER
+    assert analysis.candidates[0].explicit is True
     assert payloads[0]["stream"] is False
     assert "tools" not in payloads[0]
 

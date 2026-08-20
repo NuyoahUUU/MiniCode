@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class MemoryType(StrEnum):
@@ -39,6 +39,77 @@ class MemorySourceKind(StrEnum):
     AGENT_RUN = "agent_run"
     CONVERSATION_EXPLICIT = "conversation_explicit"
     CONVERSATION_INFERRED = "conversation_inferred"
+
+
+class MemoryOperation(StrEnum):
+    NONE = "none"
+    INSPECT = "inspect"
+    REMEMBER = "remember"
+    CORRECT = "correct"
+    FORGET = "forget"
+
+
+class MemoryCategory(StrEnum):
+    PERSONAL = "personal"
+    PROJECT = "project"
+    WORKFLOW = "workflow"
+    ALL = "all"
+
+
+class MemoryAnalysisCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    memory_type: MemoryType
+    content: str = Field(min_length=1, max_length=1000)
+    semantic_key: str = Field(min_length=1, max_length=160)
+    scope: str = Field(default="global", max_length=160)
+    confidence: float = Field(ge=0.0, le=1.0)
+    importance: float = Field(ge=0.0, le=1.0)
+    explicit: bool = False
+
+
+class MemoryAnalysis(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation: MemoryOperation = MemoryOperation.NONE
+    query: str | None = Field(default=None, max_length=500)
+    category: MemoryCategory = MemoryCategory.ALL
+    candidates: list[MemoryAnalysisCandidate] = Field(
+        default_factory=list,
+        max_length=5,
+    )
+
+    @model_validator(mode="after")
+    def validate_operation_shape(self) -> "MemoryAnalysis":
+        allowed = {
+            MemoryType.USER_FACT,
+            MemoryType.USER_PREFERENCE,
+            MemoryType.PROJECT_DECISION,
+            MemoryType.LONG_LIVED_CONSTRAINT,
+        }
+        if any(item.memory_type not in allowed for item in self.candidates):
+            raise ValueError("Unsupported conversational memory type.")
+        if (
+            self.operation in {MemoryOperation.INSPECT, MemoryOperation.FORGET}
+            and self.candidates
+        ):
+            raise ValueError("Inspect and forget operations cannot contain candidates.")
+        if (
+            self.operation in {MemoryOperation.REMEMBER, MemoryOperation.CORRECT}
+            and not self.candidates
+        ):
+            raise ValueError("Remember and correct operations require candidates.")
+        if (
+            self.operation is MemoryOperation.FORGET
+            and not (self.query or "").strip()
+        ):
+            raise ValueError("Forget operations require a query.")
+        if any(
+            not item.explicit and item.confidence >= 1.0
+            for item in self.candidates
+        ):
+            raise ValueError("Inferred candidates cannot have perfect confidence.")
+        return self
 
 
 class MemoryCandidate(BaseModel):

@@ -9,9 +9,12 @@ from minicode.llm.base import (
     BaseLLM,
     IntentClassificationInvalid,
     IntentClassificationUnavailable,
+    MemoryAnalysisInvalid,
+    MemoryAnalysisUnavailable,
     SkillSelectionUnavailable,
     TextDeltaCallback,
 )
+from minicode.memory.models import MemoryAnalysis
 from minicode.llm.config import LLMConfigurationError, LLMSettings
 from minicode.llm.fake import RuleBasedLLM
 from minicode.llm.kimi import (
@@ -132,6 +135,18 @@ class FallbackLLM(BaseLLM):
             raise IntentClassificationInvalid(self._redact(str(exc))) from exc
         except IntentClassificationUnavailable as exc:
             raise IntentClassificationUnavailable(self._redact(str(exc))) from exc
+
+    def analyze_memory(
+        self,
+        task: str,
+        answer: str | None = None,
+    ) -> MemoryAnalysis:
+        try:
+            return self.primary.analyze_memory(task, answer)
+        except MemoryAnalysisInvalid as exc:
+            raise MemoryAnalysisInvalid(self._redact(str(exc))) from exc
+        except MemoryAnalysisUnavailable as exc:
+            raise MemoryAnalysisUnavailable(self._redact(str(exc))) from exc
 
     @staticmethod
     def _call(

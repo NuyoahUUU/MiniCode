@@ -12,14 +12,19 @@ from minicode.llm.base import (
     BaseLLM,
     IntentClassificationInvalid,
     IntentClassificationUnavailable,
+    MEMORY_ANALYSIS_SYSTEM_PROMPT,
+    MemoryAnalysisInvalid,
+    MemoryAnalysisUnavailable,
     SkillSelectionInvalid,
     SkillSelectionUnavailable,
     TextDeltaCallback,
     parse_intent_classification,
+    parse_memory_analysis,
 )
 from minicode.llm.config import LLMSettings
 from minicode.context.models import ModelRequest, ModelRole
 from minicode.prompts.provider import BaseSystemPromptProvider
+from minicode.memory.models import MemoryAnalysis
 
 
 class LLMAdapterError(RuntimeError):
@@ -78,7 +83,9 @@ class KimiAdapter(BaseLLM):
                         "Classify the user's message for MiniCode. Return exactly "
                         "one JSON object: {\"intent\": \"conversation\"} for "
                         "ordinary chat, greetings, questions about the assistant, "
-                        "or casual conversation; return {\"intent\": "
+                        "or casual conversation; return {\"intent\": \"memory\"} "
+                        "for requests to inspect, remember, correct, or forget "
+                        "stored memory; return {\"intent\": "
                         "\"workspace_task\"} for any request that may need files, "
                         "code, tests, commands, project context, or tools. Do not "
                         "return prose or a tool call."
@@ -97,6 +104,33 @@ class KimiAdapter(BaseLLM):
             ) from exc
         except LLMAdapterError as exc:
             raise IntentClassificationUnavailable(self._redact(str(exc))) from exc
+
+    def analyze_memory(
+        self,
+        task: str,
+        answer: str | None = None,
+    ) -> MemoryAnalysis:
+        payload: dict[str, Any] = {
+            "model": self.settings.model,
+            "messages": [
+                {"role": "system", "content": MEMORY_ANALYSIS_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {"task": task, "answer": answer},
+                        ensure_ascii=False,
+                    ),
+                },
+            ],
+            "max_tokens": min(self.settings.max_tokens, 768),
+            "stream": False,
+        }
+        try:
+            return parse_memory_analysis(self._request_with_retries(payload))
+        except LLMInvalidResponseError as exc:
+            raise MemoryAnalysisInvalid("Kimi returned invalid memory JSON.") from exc
+        except LLMAdapterError as exc:
+            raise MemoryAnalysisUnavailable(self._redact(str(exc))) from exc
 
     def select_skill(
         self,

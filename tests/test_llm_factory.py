@@ -8,6 +8,7 @@ from pydantic import SecretStr
 
 from minicode.agent.models import LLMResponse
 from minicode.llm.base import BaseLLM
+from minicode.memory.models import MemoryAnalysis, MemoryOperation
 
 
 def _factory_api():
@@ -167,6 +168,31 @@ def test_fallback_llm_redacts_unavailable_skill_selection_error():
 
     assert "sk-must-not-leak" not in str(error.value)
     assert "<redacted>" in str(error.value)
+
+
+def test_fallback_llm_delegates_memory_analysis_to_primary():
+    from minicode.llm.factory import FallbackLLM
+
+    class MemoryLLM(_AnswerLLM):
+        def analyze_memory(self, task, answer=None):
+            assert task == "你对我的记忆是什么"
+            assert answer is None
+            return MemoryAnalysis(operation=MemoryOperation.INSPECT)
+
+    llm = FallbackLLM(primary=MemoryLLM(), fallback=_AnswerLLM())
+
+    analysis = llm.analyze_memory("你对我的记忆是什么")
+
+    assert analysis.operation is MemoryOperation.INSPECT
+
+
+def test_rule_based_llm_classifies_explicit_memory_directives():
+    from minicode.llm.fake import RuleBasedLLM
+
+    llm = RuleBasedLLM()
+
+    assert llm.classify_intent("请记住我偏好简洁回答") == "memory"
+    assert llm.classify_intent("忘记我的回答偏好") == "memory"
 
 
 def test_runtime_session_selects_kimi_without_serializing_key(tmp_path):
