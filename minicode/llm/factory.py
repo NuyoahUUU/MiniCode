@@ -7,6 +7,8 @@ from minicode.agent.models import AgentStep, LLMResponse
 from minicode.context.models import ModelRequest
 from minicode.llm.base import (
     BaseLLM,
+    IntentClassificationInvalid,
+    IntentClassificationUnavailable,
     SkillSelectionUnavailable,
     TextDeltaCallback,
 )
@@ -123,6 +125,14 @@ class FallbackLLM(BaseLLM):
         except SkillSelectionUnavailable as exc:
             raise SkillSelectionUnavailable(self._redact(str(exc))) from exc
 
+    def classify_intent(self, task: str) -> str:
+        try:
+            return self.primary.classify_intent(task)
+        except IntentClassificationInvalid as exc:
+            raise IntentClassificationInvalid(self._redact(str(exc))) from exc
+        except IntentClassificationUnavailable as exc:
+            raise IntentClassificationUnavailable(self._redact(str(exc))) from exc
+
     @staticmethod
     def _call(
         llm: BaseLLM,
@@ -155,7 +165,7 @@ def create_primary_llm(settings: LLMSettings) -> BaseLLM:
         return RuleBasedLLM()
     if settings.provider in {"kimi", "kimi_code", "moonshot"}:
         return KimiAdapter(settings)
-    if settings.provider in {"claude", "anthropic"}:
+    if settings.provider in {"claude", "anthropic", "cc_vibe"}:
         return ClaudeAdapter(settings)
     raise LLMConfigurationError(
         f"Unsupported enabled LLM provider: {settings.provider}"

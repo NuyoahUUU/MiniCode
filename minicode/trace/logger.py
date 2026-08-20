@@ -104,6 +104,13 @@ class JSONLTraceLogger:
         tool_call_id: str | None = None,
         duration_ms: int | None = None,
     ) -> TraceEventV2:
+        if not self.path.exists():
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.touch(mode=0o600, exist_ok=True)
+            try:
+                self.path.chmod(0o600)
+            except OSError:
+                pass
         if not isinstance(payload, BaseModel):
             raise TypeError("record() requires a typed Trace payload model.")
         expected_event_type = event_type_for_payload(payload)

@@ -115,6 +115,50 @@ def test_claude_callback_uses_one_non_streaming_request_and_emits_complete_text_
     assert payloads[0]["stream"] is False
 
 
+def test_claude_relay_base_url_appends_chat_completions_once():
+    settings = _settings()
+    settings = settings.model_copy(update={"base_url": "https://relay.invalid/v1"})
+    adapter = ClaudeAdapter(settings, transport=_recording_transport(_text_response("ok"))[1])
+
+    assert adapter._chat_url() == "https://relay.invalid/v1/chat/completions"
+
+
+def test_claude_relay_root_base_url_includes_v1_prefix():
+    settings = _settings()
+    settings = settings.model_copy(update={"base_url": "https://relay.invalid"})
+    adapter = ClaudeAdapter(settings, transport=_recording_transport(_text_response("ok"))[1])
+
+    assert adapter._chat_url() == "https://relay.invalid/v1/chat/completions"
+
+
+def test_claude_intent_classification_returns_workspace_task_without_tools():
+    payloads, transport = _recording_transport(
+        {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": '{"intent":"workspace_task"}'},
+                }
+            ]
+        }
+    )
+    adapter = ClaudeAdapter(_settings(), transport=transport)
+
+    assert adapter.classify_intent("read README.md") == "workspace_task"
+    assert payloads[0]["stream"] is False
+    assert "tools" not in payloads[0]
+
+
+def test_claude_full_chat_completions_url_is_preserved():
+    settings = _settings()
+    settings = settings.model_copy(
+        update={"base_url": "https://relay.invalid/v1/chat/completions"}
+    )
+    adapter = ClaudeAdapter(settings, transport=_recording_transport(_text_response("ok"))[1])
+
+    assert adapter._chat_url() == "https://relay.invalid/v1/chat/completions"
+
+
 def test_claude_tool_call_callback_emits_no_text_and_never_uses_sse():
     payloads, transport = _recording_transport(_tool_response())
     adapter = ClaudeAdapter(

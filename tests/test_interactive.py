@@ -7,9 +7,10 @@ from datetime import datetime, timedelta, timezone
 from typer.testing import CliRunner
 
 from minicode.agent.events import AgentEvent, ApprovalRequest
-from minicode.agent.models import AgentRun
+from minicode.agent.models import AgentRun, LLMResponse
 from minicode.cli import app
 from minicode.interactive import InteractiveShell
+from minicode.llm.base import IntentClassificationUnavailable
 from minicode.runtime.conversation import ConversationSession
 import minicode.interactive as interactive_module
 
@@ -80,6 +81,8 @@ class FakeInteractiveAgent:
         self.histories: list[list[dict[str, str]]] = []
         self.request_approval = False
         self.approval_decisions: list[bool] = []
+        self.llm = None
+        self.trace = None
 
     def run(
         self,
@@ -231,6 +234,68 @@ class FakePartialStreamAgent(FakeInteractiveAgent):
         assert on_event is not None
         on_event(AgentEvent(kind="text_delta", payload={"text": "Partial answer"}))
         raise RuntimeError("stream broke")
+
+
+class FakeConversationLLM:
+    def __init__(self, intent="conversation"):
+        self.intent = intent
+
+    def classify_intent(self, task):
+        if isinstance(self.intent, Exception):
+            raise self.intent
+        return self.intent
+
+    def next_response(self, task, context, steps, tools, on_text_delta=None):
+        assert tools == []
+        assert steps == []
+        return LLMResponse(
+            thought="conversation",
+            final_answer=f"conversation:{task}",
+        )
+
+
+def test_interactive_conversation_skips_agent_run_and_trace(tmp_path, monkeypatch):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.llm = FakeConversationLLM()
+    trace_path = tmp_path / ".minicode" / "traces" / "empty.jsonl"
+    trace_path.parent.mkdir(parents=True)
+    trace_path.touch()
+    fake_agent.trace = SimpleNamespace(path=trace_path)
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="wtf\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert "conversation:wtf" in result.output
+    assert "Trace:" not in result.output
+    assert fake_agent.tasks == []
+    assert not trace_path.exists()
+
+
+def test_interactive_intent_failure_fails_closed_to_agent_run(tmp_path, monkeypatch):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.llm = FakeConversationLLM(IntentClassificationUnavailable("down"))
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="wtf\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert fake_agent.tasks == ["wtf"]
+    assert "Trace: trace.jsonl" in result.output
 
 
 def test_bare_minicode_starts_and_exits_interactive_shell(tmp_path, monkeypatch):

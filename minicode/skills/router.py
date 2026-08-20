@@ -162,8 +162,12 @@ def _overlap_count(left: set[str], right: set[str]) -> int:
 
 def _has_overlap(task_text: str, task_tokens: set[str], example: str) -> bool:
     example_text = example.lower()
-    if example_text in task_text or task_text in example_text:
+    if example_text == task_text:
         return True
     if re.search(r"[\u4e00-\u9fff]", example_text):
         return any(fragment and fragment in task_text for fragment in re.split(r"\s+", example_text))
+    if re.search(rf"\b{re.escape(example_text)}\b", task_text):
+        return True
+    if re.search(rf"\b{re.escape(task_text)}\b", example_text):
+        return True
     return _overlap_count(task_tokens, _tokens(example)) >= 2

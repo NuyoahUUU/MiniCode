@@ -137,6 +137,28 @@ def test_kimi_skill_selection_preserves_explicit_no_match():
     assert adapter.select_skill("hello", _skill_catalog()) is None
 
 
+def test_kimi_intent_classification_returns_conversation_without_tools():
+    adapter_type, _, settings_type, _ = _kimi_api()
+    captured = {}
+
+    def transport(url, payload, headers, timeout):
+        captured.update(url=url, payload=payload)
+        return {
+            "choices": [
+                {
+                    "message": {"content": '{"intent":"conversation"}'},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+    adapter = adapter_type(_settings(settings_type), transport=transport)
+
+    assert adapter.classify_intent("wtf") == "conversation"
+    assert captured["payload"]["stream"] is False
+    assert "tools" not in captured["payload"]
+
+
 @pytest.mark.parametrize(
     "content",
     [

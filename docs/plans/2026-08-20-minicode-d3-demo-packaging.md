@@ -163,7 +163,6 @@
   Confirm only `examples/demo_runtime.py`, `examples/demo_recovery_safety.py`, `Makefile`, `README.md`, `tests/test_d3_demo_packaging.py`, and this plan are changed. Commit with:
 
   ```bash
-  git add examples/demo_runtime.py examples/demo_recovery_safety.py Makefile README.md tests/test_d3_demo_packaging.py docs/superpowers/plans/2026-08-20-minicode-d3-demo-packaging.md
+  git add examples/demo_runtime.py examples/demo_recovery_safety.py Makefile README.md tests/test_d3_demo_packaging.py docs/plans/2026-08-20-minicode-d3-demo-packaging.md
   git commit -m "docs(demo): package public v1 readiness flows"
   ```
-

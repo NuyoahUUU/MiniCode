@@ -11,6 +11,7 @@ except ImportError:  # pragma: no cover - optional on some Python platforms
 
 from minicode.agent.events import AgentEvent, ApprovalRequest
 from minicode.agent.loop import Agent
+from minicode.llm.base import IntentClassificationError
 from minicode.runtime.conversation import ConversationSession
 
 
@@ -75,6 +76,8 @@ class InteractiveShell:
     def _run_turn(self, task: str) -> None:
         self._streamed_parts = []
         self._streaming_line_open = False
+        if self._run_conversation_turn(task):
+            return
         result = self.agent.run(
             task,
             persist_memory=self.persist_memory,
@@ -95,6 +98,64 @@ class InteractiveShell:
         self.conversation.append("assistant", result.final_answer)
         typer.echo(f"Trace: {result.trace_path}")
         typer.echo("")
+
+    def _run_conversation_turn(self, task: str) -> bool:
+        """Answer ordinary chat without entering the persisted Agent runtime."""
+        llm = getattr(self.agent, "llm", None)
+        classify = getattr(llm, "classify_intent", None)
+        if not callable(classify):
+            return False
+        try:
+            intent = classify(task)
+        except (IntentClassificationError, RuntimeError, ValueError):
+            return False
+        if intent != "conversation":
+            return False
+
+        history = self.conversation.snapshot()
+        context = "Conversation history:\n" + "\n".join(
+            f"{item['role']}: {item['content']}" for item in history
+        )
+        try:
+            response = llm.next_response(
+                task=task,
+                context=context,
+                steps=[],
+                tools=[],
+                on_text_delta=self._emit_text_delta,
+            )
+        except Exception:
+            self._finish_stream_segment()
+            raise
+        streamed = "".join(self._streamed_parts)
+        answer = response.final_answer or streamed
+        if streamed:
+            typer.echo("")
+            self._streaming_line_open = False
+        else:
+            typer.echo(answer)
+        self.conversation.append("user", task)
+        self.conversation.append("assistant", answer)
+        self._remove_empty_trace()
+        typer.echo("")
+        return True
+
+    def _emit_text_delta(self, text: str) -> None:
+        if text:
+            self._streamed_parts.append(text)
+            typer.echo(text, nl=False)
+            self._streaming_line_open = True
+
+    def _remove_empty_trace(self) -> None:
+        trace = getattr(self.agent, "trace", None)
+        path = getattr(trace, "path", None)
+        if path is None:
+            return
+        try:
+            if path.exists() and path.stat().st_size == 0:
+                path.unlink()
+        except OSError:
+            pass
 
     def _handle_event(self, event: AgentEvent) -> None:
         if event.kind == "text_delta":

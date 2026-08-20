@@ -8,6 +8,7 @@ from minicode.agent.models import AgentStep, LLMResponse, ToolCall
 from minicode.agent.planner import PlannerState
 from minicode.context.builder import ContextBuilder
 from minicode.llm.base import BaseLLM, TextDeltaCallback
+from minicode.skills.intent import is_basic_greeting
 
 
 class RuleBasedLLM(BaseLLM):
@@ -15,6 +16,9 @@ class RuleBasedLLM(BaseLLM):
 
     provider_name = "rule_based"
     model_name = None
+
+    def classify_intent(self, task: str) -> str:
+        return "conversation" if is_basic_greeting(task) else "workspace_task"
 
     def next_response(
         self,
@@ -25,6 +29,12 @@ class RuleBasedLLM(BaseLLM):
         on_text_delta: TextDeltaCallback | None = None,
     ) -> LLMResponse:
         if not tools:
+            greeting = self._offline_greeting(task)
+            if greeting is not None:
+                return LLMResponse(
+                    thought="Answer a basic greeting locally in offline mode.",
+                    final_answer=greeting,
+                )
             return LLMResponse(
                 thought=(
                     "No MiniCode skill matched; return a no-tool fallback answer."
@@ -115,6 +125,15 @@ class RuleBasedLLM(BaseLLM):
         return LLMResponse(
             thought="Enough observations are available; produce the final repository summary.",
             final_answer=summary,
+        )
+
+    @staticmethod
+    def _offline_greeting(task: str) -> str | None:
+        if not is_basic_greeting(task):
+            return None
+        return (
+            "你好！我是 MiniCode 的离线运行时。"
+            "你可以让我总结项目、查看文件、运行 pytest，或审查 git diff。"
         )
 
     def _next_file_list_response(

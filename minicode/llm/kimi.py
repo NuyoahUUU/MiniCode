@@ -10,9 +10,12 @@ from typing import Any
 from minicode.agent.models import AgentStep, LLMResponse, ToolCall
 from minicode.llm.base import (
     BaseLLM,
+    IntentClassificationInvalid,
+    IntentClassificationUnavailable,
     SkillSelectionInvalid,
     SkillSelectionUnavailable,
     TextDeltaCallback,
+    parse_intent_classification,
 )
 from minicode.llm.config import LLMSettings
 from minicode.context.models import ModelRequest, ModelRole
@@ -64,6 +67,36 @@ class KimiAdapter(BaseLLM):
         self.model_name = settings.model
         self._transport = transport or self._post_json
         self._stream_transport = stream_transport or self._post_sse
+
+    def classify_intent(self, task: str) -> str:
+        payload: dict[str, Any] = {
+            "model": self.settings.model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "Classify the user's message for MiniCode. Return exactly "
+                        "one JSON object: {\"intent\": \"conversation\"} for "
+                        "ordinary chat, greetings, questions about the assistant, "
+                        "or casual conversation; return {\"intent\": "
+                        "\"workspace_task\"} for any request that may need files, "
+                        "code, tests, commands, project context, or tools. Do not "
+                        "return prose or a tool call."
+                    ),
+                },
+                {"role": "user", "content": task},
+            ],
+            "max_tokens": min(self.settings.max_tokens, 64),
+            "stream": False,
+        }
+        try:
+            return parse_intent_classification(self._request_with_retries(payload))
+        except LLMInvalidResponseError as exc:
+            raise IntentClassificationInvalid(
+                "Kimi intent classification returned an invalid provider response."
+            ) from exc
+        except LLMAdapterError as exc:
+            raise IntentClassificationUnavailable(self._redact(str(exc))) from exc
 
     def select_skill(
         self,

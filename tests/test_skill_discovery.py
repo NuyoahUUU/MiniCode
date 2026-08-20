@@ -216,6 +216,23 @@ def test_rule_based_provider_uses_lexical_router_directly(tmp_path):
     assert result.route_source == "lexical"
 
 
+def test_discovery_short_circuits_greeting_before_skill_routing(tmp_path):
+    result = _discovery(tmp_path).discover("hi", OfflineLLM(None))
+
+    assert result.selected_skill is None
+    assert result.route_source == "intent_conversation"
+    assert result.skill_score == 0.0
+    assert result.candidate_skills == []
+
+
+def test_discovery_keeps_repository_task_routing_after_intent_analysis(tmp_path):
+    result = _discovery(tmp_path).discover("summarize this repo", OfflineLLM(None))
+
+    assert result.selected_skill is not None
+    assert result.selected_skill.name == "repo_summary"
+    assert result.route_source == "lexical"
+
+
 def test_legacy_llm_without_selection_protocol_uses_lexical_fallback(tmp_path):
     result = _discovery(tmp_path).discover(
         "fix failing pytest",

@@ -12,6 +12,7 @@ from minicode.skills.models import (
     SkillRouteCandidate,
     SkillRouteResult,
 )
+from minicode.skills.intent import IntentKind, analyze_intent
 from minicode.skills.registry import SkillRegistry
 from minicode.skills.router import SkillRouter
 
@@ -46,6 +47,17 @@ class ProgressiveSkillDiscovery:
             return SkillRouteResult(
                 selected_skill=None,
                 route_source="empty_catalog",
+                skill_catalog=catalog,
+            )
+
+        if (
+            getattr(llm, "provider_name", "unknown") == "rule_based"
+            and isinstance(self.lexical_router, SkillRouter)
+            and analyze_intent(task).kind is IntentKind.CONVERSATION
+        ):
+            return SkillRouteResult(
+                selected_skill=None,
+                route_source="intent_conversation",
                 skill_catalog=catalog,
             )
 

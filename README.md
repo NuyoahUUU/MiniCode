@@ -80,8 +80,8 @@ python -m minicode memory list --workspace .
 python -m minicode runs list --workspace .
 ```
 
-Provider configuration is opt-in. Copy `.env.example` to a local environment
-file only when an external provider is intentionally configured. Never commit
+Provider configuration is opt-in. Put external provider settings in the local
+`.env.local` file when intentionally configuring a provider. Never commit
 `.env.local` or provider credentials.
 
 ## Tests and Eval

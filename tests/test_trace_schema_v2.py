@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timezone
 
 import pytest
@@ -74,6 +75,26 @@ def test_v2_logger_writes_typed_discriminated_events_with_stable_envelope(tmp_pa
     assert "event" not in raw
     assert "ts" not in raw
     assert raw["payload"]["max_steps"] == 4
+
+
+def test_logger_recreates_removed_empty_trace_with_private_permissions(tmp_path):
+    logger = _logger(tmp_path)
+    logger.path.unlink()
+
+    logger.record(
+        TraceEventType.RUN_STARTED,
+        RunStartedPayload(
+            max_steps=4,
+            provider="rule_based",
+            model=None,
+            effective_isolation="HARDENED_PROCESS",
+            recovery_capable=True,
+        ),
+    )
+
+    assert logger.path.is_file()
+    if os.name == "posix":
+        assert logger.path.stat().st_mode & 0o777 == 0o600
 
 
 def test_logger_rejects_arbitrary_dict_and_mismatched_typed_payload(tmp_path):

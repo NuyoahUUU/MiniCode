@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from abc import ABC
 from collections.abc import Callable
 from typing import Any
@@ -23,11 +24,58 @@ class SkillSelectionInvalid(SkillSelectionError):
     """The model returned an unsafe or malformed Skill selection."""
 
 
+class IntentClassificationError(RuntimeError):
+    """Base error for the private conversation/workspace classifier."""
+
+
+class IntentClassificationUnavailable(IntentClassificationError):
+    """The configured model could not classify the interactive turn."""
+
+
+class IntentClassificationInvalid(IntentClassificationError):
+    """The model returned an unsafe or malformed intent classification."""
+
+
+def parse_intent_classification(data: dict[str, Any]) -> str:
+    if not isinstance(data, dict):
+        raise IntentClassificationInvalid("Intent response was not an object.")
+    choices = data.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1:
+        raise IntentClassificationInvalid(
+            "Intent response must include exactly one choice."
+        )
+    choice = choices[0]
+    if not isinstance(choice, dict):
+        raise IntentClassificationInvalid("Intent choice was not an object.")
+    message = choice.get("message")
+    if not isinstance(message, dict) or message.get("tool_calls"):
+        raise IntentClassificationInvalid("Intent response contained invalid tools.")
+    content = message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise IntentClassificationInvalid("Intent response did not include JSON.")
+    try:
+        parsed = json.loads(content.strip().removeprefix("```json").removesuffix("```"))
+    except json.JSONDecodeError as exc:
+        raise IntentClassificationInvalid("Intent response was not valid JSON.") from exc
+    if not isinstance(parsed, dict) or set(parsed) != {"intent"}:
+        raise IntentClassificationInvalid("Intent response must contain only intent.")
+    intent = parsed.get("intent")
+    if intent not in {"conversation", "workspace_task"}:
+        raise IntentClassificationInvalid("Intent response contained an unknown intent.")
+    return intent
+
+
 class BaseLLM(ABC):
     """Minimal LLM adapter contract used by the query loop."""
 
     provider_name = "unknown"
     model_name: str | None = None
+
+    def classify_intent(self, task: str) -> str:
+        del task
+        raise IntentClassificationUnavailable(
+            f"{self.provider_name} does not support intent classification"
+        )
 
     def select_skill(
         self,

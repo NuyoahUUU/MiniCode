@@ -103,6 +103,23 @@ def test_llm_settings_load_claude_from_existing_environment_contract(tmp_path):
     assert settings.api_key.get_secret_value() == "test-key"
 
 
+def test_llm_settings_accepts_cc_vibe_as_claude_compatible_relay(tmp_path):
+    _, settings_type = _config_api()
+
+    settings = settings_type.load(
+        tmp_path,
+        environ={
+            "MINICODE_LLM_ENABLED": "true",
+            "MINICODE_LLM_PROVIDER": "cc-vibe",
+            "MINICODE_LLM_API_KEY": "test-key",
+            "MINICODE_LLM_BASE_URL": "https://cc-vibe.com",
+            "MINICODE_LLM_MODEL": "claude-opus-5",
+        },
+    )
+
+    assert settings.provider == "cc_vibe"
+
+
 def test_enabled_kimi_requires_api_key(tmp_path):
     error_type, settings_type = _config_api()
 

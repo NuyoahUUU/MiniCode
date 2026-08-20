@@ -96,3 +96,25 @@ def test_llm_smoke_uses_primary_provider_without_printing_key(tmp_path, monkeypa
     assert "Model: kimi-for-coding" in result.output
     assert "MINICODE_KIMI_OK" in result.output
     assert "sk-cli-secret" not in result.output
+
+
+def test_offline_cli_answers_basic_chinese_greeting_without_kimi(tmp_path):
+    result = CliRunner().invoke(
+        app,
+        ["run", "你好啊", "--workspace", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "你好" in result.output
+    assert "Enable the configured Kimi provider" not in result.output
+
+
+def test_offline_cli_does_not_run_tools_for_greeting(tmp_path):
+    result = CliRunner().invoke(
+        app,
+        ["run", "hi", "--workspace", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "你好！我是 MiniCode 的离线运行时。" in result.output
+    assert "[tool]" not in result.output
