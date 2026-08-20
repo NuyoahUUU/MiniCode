@@ -35,6 +35,12 @@ class MemoryExpirationPolicy(StrEnum):
     LONG_LIVED = "LONG_LIVED"
 
 
+class MemorySourceKind(StrEnum):
+    AGENT_RUN = "agent_run"
+    CONVERSATION_EXPLICIT = "conversation_explicit"
+    CONVERSATION_INFERRED = "conversation_inferred"
+
+
 class MemoryCandidate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -50,6 +56,11 @@ class MemoryCandidate(BaseModel):
     observation_count: int = Field(default=1, ge=1)
     expiration_policy: MemoryExpirationPolicy = MemoryExpirationPolicy.LONG_LIVED
     expires_at: str | None = None
+    importance: float = Field(default=0.5, ge=0.0, le=1.0)
+    source_kind: MemorySourceKind = MemorySourceKind.AGENT_RUN
+    last_confirmed_at: str | None = None
+    last_used_at: str | None = None
+    use_count: int = Field(default=0, ge=0)
 
 
 class MemoryRecord(MemoryCandidate):

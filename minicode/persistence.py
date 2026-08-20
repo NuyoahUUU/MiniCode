@@ -39,6 +39,8 @@ class MemoryPersistence(Protocol):
 
     def insert_record(self, record: Any, *, supersede_conflicts: bool) -> None: ...
 
+    def mark_used(self, memory_ids: list[str], used_at: str) -> None: ...
+
 
 class ArtifactPersistence(Protocol):
     def create_artifact(
@@ -129,6 +131,9 @@ class SQLiteMemoryPersistence:
             record,
             supersede_conflicts=supersede_conflicts,
         )
+
+    def mark_used(self, memory_ids: list[str], used_at: str) -> None:
+        self.__backend._memory_mark_used(memory_ids=memory_ids, used_at=used_at)
 
 
 class SQLiteArtifactPersistence:

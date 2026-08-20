@@ -1,15 +1,18 @@
 from datetime import datetime, timedelta, timezone
 import sqlite3
 
+import pytest
 from minicode.agent.models import AgentStep, ToolCall, ToolResult
 from minicode.memory.extractor import MemoryExtractor
 from minicode.memory.models import (
     MemoryCandidate,
     MemoryExpirationPolicy,
+    MemorySourceKind,
     MemoryStatus,
     MemoryType,
 )
 from minicode.memory.store import MemoryStore, SQLiteStore
+from pydantic import ValidationError
 
 
 def _store(tmp_path):
@@ -200,3 +203,60 @@ def test_sqlite_initialization_additively_migrates_legacy_memory_rows(tmp_path):
     assert records[0].id == "mem_legacy"
     assert records[0].status is MemoryStatus.ACTIVE
     assert records[0].expiration_policy is MemoryExpirationPolicy.LONG_LIVED
+
+
+def test_memory_metadata_defaults_and_bounds():
+    candidate = _candidate("branch=feature/scored-memory")
+
+    assert candidate.importance == 0.5
+    assert candidate.source_kind is MemorySourceKind.AGENT_RUN
+    assert candidate.use_count == 0
+
+    with pytest.raises(ValidationError):
+        candidate.model_copy(update={"importance": 1.1}).model_validate(
+            candidate.model_copy(update={"importance": 1.1}).model_dump()
+        )
+
+
+def test_sqlite_migrates_scoring_and_usage_columns(tmp_path):
+    root = tmp_path / ".minicode"
+    root.mkdir()
+    database = root / "minicode.db"
+    with sqlite3.connect(database) as conn:
+        conn.execute(
+            """
+            CREATE TABLE memories (
+                id TEXT PRIMARY KEY, memory_type TEXT NOT NULL,
+                title TEXT NOT NULL, content TEXT NOT NULL, tags TEXT NOT NULL,
+                source_trace_id TEXT NOT NULL, confidence REAL NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO memories VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "mem_legacy_score", "procedural", "legacy", "Run tests.", "[]",
+                "trace-old", 0.8, "2026-01-01T00:00:00+00:00",
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+
+    record = _store(tmp_path).list_memory()[0]
+
+    assert record.importance == 0.5
+    assert record.source_kind is MemorySourceKind.AGENT_RUN
+    assert record.last_confirmed_at is None
+    assert record.last_used_at is None
+    assert record.use_count == 0
+
+
+def test_mark_used_persists_usage_metadata(tmp_path):
+    store = _store(tmp_path)
+    record = store.add_memory(_candidate("branch=feature/usage"))
+
+    store.mark_used([record.id], used_at="2026-02-03T04:05:06+00:00")
+
+    updated = store.list_memory()[0]
+    assert updated.last_used_at == "2026-02-03T04:05:06+00:00"
+    assert updated.use_count == 1

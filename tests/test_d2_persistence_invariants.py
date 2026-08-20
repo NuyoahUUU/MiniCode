@@ -51,6 +51,7 @@ def test_sqlite_schema_is_unchanged_by_capability_views(tmp_path):
             "id", "memory_type", "title", "content", "tags", "source_trace_id",
             "confidence", "created_at", "updated_at", "semantic_key", "scope",
             "status", "observation_count", "expiration_policy", "expires_at", "identity_key",
+            "importance", "source_kind", "last_confirmed_at", "last_used_at", "use_count",
         },
         "permission_events": {
             "id", "trace_id", "tool_name", "permission_level", "allowed", "approved",

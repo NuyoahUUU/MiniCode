@@ -17,6 +17,7 @@ from minicode.memory.models import (
     MemoryCandidate,
     MemoryRecord,
     MemorySearchResult,
+    MemorySourceKind,
     MemoryStatus,
     MemoryType,
 )
@@ -182,7 +183,12 @@ class SQLiteStore:
                     observation_count INTEGER NOT NULL DEFAULT 1,
                     expiration_policy TEXT NOT NULL DEFAULT 'LONG_LIVED',
                     expires_at TEXT,
-                    identity_key TEXT NOT NULL DEFAULT ''
+                    identity_key TEXT NOT NULL DEFAULT '',
+                    importance REAL NOT NULL DEFAULT 0.5,
+                    source_kind TEXT NOT NULL DEFAULT 'agent_run',
+                    last_confirmed_at TEXT,
+                    last_used_at TEXT,
+                    use_count INTEGER NOT NULL DEFAULT 0
                 )
                 """,
                 """
@@ -231,6 +237,11 @@ class SQLiteStore:
                 "expiration_policy": "ALTER TABLE memories ADD COLUMN expiration_policy TEXT NOT NULL DEFAULT 'LONG_LIVED'",
                 "expires_at": "ALTER TABLE memories ADD COLUMN expires_at TEXT",
                 "identity_key": "ALTER TABLE memories ADD COLUMN identity_key TEXT NOT NULL DEFAULT ''",
+                "importance": "ALTER TABLE memories ADD COLUMN importance REAL NOT NULL DEFAULT 0.5",
+                "source_kind": "ALTER TABLE memories ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'agent_run'",
+                "last_confirmed_at": "ALTER TABLE memories ADD COLUMN last_confirmed_at TEXT",
+                "last_used_at": "ALTER TABLE memories ADD COLUMN last_used_at TEXT",
+                "use_count": "ALTER TABLE memories ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0",
             }
             for column, statement in migrations.items():
                 if column not in columns:
@@ -556,7 +567,8 @@ class SQLiteStore:
                 SELECT id, memory_type, title, content, tags, source_trace_id,
                        confidence, created_at, updated_at, semantic_key, scope,
                        status, observation_count, expiration_policy, expires_at,
-                       identity_key
+                       identity_key, importance, source_kind, last_confirmed_at,
+                       last_used_at, use_count
                 FROM memories
                 ORDER BY updated_at DESC
                 LIMIT ?
@@ -578,8 +590,9 @@ class SQLiteStore:
                     id, memory_type, title, content, tags, source_trace_id,
                     confidence, created_at, updated_at, semantic_key, scope,
                     status, observation_count, expiration_policy, expires_at,
-                    identity_key
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    identity_key, importance, source_kind, last_confirmed_at,
+                    last_used_at, use_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.id,
@@ -598,6 +611,11 @@ class SQLiteStore:
                     record.expiration_policy.value,
                     record.expires_at,
                     record.identity_key,
+                    record.importance,
+                    record.source_kind.value,
+                    record.last_confirmed_at,
+                    record.last_used_at,
+                    record.use_count,
                 ),
             )
             if supersede_conflicts:
@@ -609,6 +627,22 @@ class SQLiteStore:
                     keep_id=record.id,
                     now=record.updated_at,
                 )
+
+    def _memory_mark_used(self, *, memory_ids: list[str], used_at: str) -> None:
+        if not memory_ids:
+            return
+        with sqlite3.connect(self.db_path) as conn:
+            conn.executemany(
+                """
+                UPDATE memories
+                SET last_used_at = ?, use_count = use_count + 1
+                WHERE id = ? AND status = ?
+                """,
+                [
+                    (used_at, memory_id, MemoryStatus.ACTIVE.value)
+                    for memory_id in memory_ids
+                ],
+            )
 
     @staticmethod
     def _memory_supersede_conflicts(
@@ -773,6 +807,9 @@ class MemoryStore:
     def delete_memory(self, memory_id: str) -> bool:
         return self.persistence.delete(memory_id)
 
+    def mark_used(self, memory_ids: list[str], *, used_at: str | None = None) -> None:
+        self.persistence.mark_used(memory_ids, used_at or _now())
+
     def _write_record(self, candidate: MemoryCandidate, *, active: bool) -> MemoryRecord:
         memory_id = f"mem_{uuid.uuid4().hex[:16]}"
         created_at = _now()
@@ -812,6 +849,11 @@ class MemoryStore:
             observation_count=candidate.observation_count,
             expiration_policy=candidate.expiration_policy,
             expires_at=candidate.expires_at,
+            importance=candidate.importance,
+            source_kind=candidate.source_kind,
+            last_confirmed_at=candidate.last_confirmed_at,
+            last_used_at=candidate.last_used_at,
+            use_count=candidate.use_count,
             created_at=created_at,
             updated_at=created_at,
         )
@@ -862,6 +904,11 @@ def _memory_from_row(row: dict[str, Any]) -> MemoryRecord:
             str(row.get("expiration_policy") or MemoryExpirationPolicy.LONG_LIVED.value)
         ),
         expires_at=row.get("expires_at"),
+        importance=float(row.get("importance") if row.get("importance") is not None else 0.5),
+        source_kind=MemorySourceKind(str(row.get("source_kind") or "agent_run")),
+        last_confirmed_at=row.get("last_confirmed_at"),
+        last_used_at=row.get("last_used_at"),
+        use_count=int(row.get("use_count") or 0),
         identity_key=str(row.get("identity_key") or ""),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
