@@ -272,6 +272,11 @@ class FakeConversationLLM:
         return self.analysis
 
 
+class FailingConversationLLM(FakeConversationLLM):
+    def next_response(self, task, context, steps, tools, on_text_delta=None):
+        raise RuntimeError("conversation provider failed")
+
+
 def _personal_preference(*, content="Prefer concise Chinese answers."):
     return MemoryCandidate(
         memory_type=MemoryType.USER_PREFERENCE,
@@ -347,6 +352,31 @@ def test_interactive_conversation_skips_agent_run_and_trace(tmp_path, monkeypatc
     assert "Trace:" not in result.output
     assert fake_agent.tasks == []
     assert not trace_path.exists()
+
+
+def test_interactive_conversation_failure_removes_empty_trace(tmp_path, monkeypatch):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.llm = FailingConversationLLM()
+    trace_path = tmp_path / ".minicode" / "traces" / "empty.jsonl"
+    trace_path.parent.mkdir(parents=True)
+    trace_path.touch()
+    fake_agent.trace = SimpleNamespace(path=trace_path)
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="你好\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert "conversation provider failed" in result.output
+    assert "Trace:" not in result.output
+    assert not trace_path.exists()
+    assert fake_agent.tasks == []
 
 
 def test_interactive_conversation_injects_personal_memory_without_agent_run_or_trace(

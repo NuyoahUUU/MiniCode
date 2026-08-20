@@ -55,7 +55,7 @@ class RuleBasedLLM(BaseLLM):
             if candidate.status is MemoryStatus.FORGOTTEN:
                 return MemoryAnalysis(
                     operation=MemoryOperation.FORGET,
-                    query=candidate.content,
+                    query=candidate.semantic_key,
                     category=self._memory_category(candidate.memory_type),
                 )
             return MemoryAnalysis(

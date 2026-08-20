@@ -270,6 +270,15 @@ def test_rule_based_llm_classifies_explicit_memory_directives():
     assert llm.classify_intent("忘记我的回答偏好") == "memory"
 
 
+def test_rule_based_memory_forget_targets_stable_semantic_key():
+    from minicode.llm.fake import RuleBasedLLM
+
+    analysis = RuleBasedLLM().analyze_memory("忘记我的回答偏好")
+
+    assert analysis.operation is MemoryOperation.FORGET
+    assert analysis.query == "preference:user"
+
+
 def test_rule_based_memory_analysis_ignores_explicit_temporary_directives():
     from minicode.llm.fake import RuleBasedLLM
 

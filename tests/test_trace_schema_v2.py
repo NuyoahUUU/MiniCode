@@ -192,12 +192,14 @@ def test_conversation_and_memory_turns_create_no_trace_evidence(
             "/memory\n"
             "记住我偏好简洁回答\n"
             "/memory list personal\n"
+            "忘记我的回答偏好\n"
             "/exit\n"
         ),
     )
 
     assert result.exit_code == 0
     assert "Trace:" not in result.output
+    assert "Memory forgotten." in result.output
     trace_dir = tmp_path / ".minicode" / "traces"
     after_traces = set(trace_dir.glob("*")) if trace_dir.exists() else set()
     assert after_traces == before_traces

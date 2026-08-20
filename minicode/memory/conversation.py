@@ -109,7 +109,11 @@ class ConversationMemoryService:
     ) -> list[MemoryRecord]:
         types = self._category_types(category)
         records = self.store.list_records(include_inactive=include_inactive)
-        return [item for item in records if item.memory_type in types]
+        return [
+            item
+            for item in records
+            if item.memory_type in types and self._scope_is_visible(item)
+        ]
 
     def render_category(self, category: MemoryCategory = MemoryCategory.ALL) -> str:
         sections = (
@@ -253,3 +257,8 @@ class ConversationMemoryService:
         if category is MemoryCategory.WORKFLOW:
             return self.WORKFLOW_TYPES
         return self.PERSONAL_TYPES | self.PROJECT_TYPES | self.WORKFLOW_TYPES
+
+    def _scope_is_visible(self, memory: MemoryRecord) -> bool:
+        if memory.memory_type in self.PERSONAL_TYPES:
+            return memory.scope in {"global", self.project_scope}
+        return memory.scope in {"project", self.project_scope}

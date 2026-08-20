@@ -201,6 +201,30 @@ def test_all_category_renders_each_memory_section(tmp_path):
     assert "流程记忆:" in rendered
 
 
+def test_project_inspection_excludes_unrelated_project_scope(tmp_path):
+    service = _service(tmp_path)
+    for scope, content in (
+        ("project:minicode", "Use main for MiniCode."),
+        ("project:other", "Use develop for Other."),
+    ):
+        service.store.add_memory(MemoryCandidate(
+            memory_type=MemoryType.PROJECT_DECISION,
+            title="branch decision",
+            content=content,
+            tags=["branch"],
+            source_trace_id="conversation",
+            confidence=1.0,
+            semantic_key=f"project:branch:{scope}",
+            scope=scope,
+            status=MemoryStatus.APPROVED,
+        ))
+
+    rendered = service.render_category(MemoryCategory.PROJECT)
+
+    assert "Use main for MiniCode." in rendered
+    assert "Use develop for Other." not in rendered
+
+
 def test_analysis_failure_is_auxiliary_and_writes_nothing(tmp_path):
     service = _service(tmp_path)
 

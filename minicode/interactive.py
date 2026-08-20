@@ -153,6 +153,7 @@ class InteractiveShell:
             )
         except Exception:
             self._finish_stream_segment()
+            self._remove_empty_trace()
             raise
         streamed = "".join(self._streamed_parts)
         answer = response.final_answer or streamed
