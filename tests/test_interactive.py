@@ -11,6 +11,17 @@ from minicode.agent.models import AgentRun, LLMResponse
 from minicode.cli import app
 from minicode.interactive import InteractiveShell
 from minicode.llm.base import IntentClassificationUnavailable
+from minicode.memory.models import (
+    MemoryAnalysis,
+    MemoryAnalysisCandidate,
+    MemoryCategory,
+    MemoryCandidate,
+    MemoryOperation,
+    MemorySourceKind,
+    MemoryStatus,
+    MemoryType,
+)
+from minicode.memory.store import MemoryStore, SQLiteStore
 from minicode.runtime.conversation import ConversationSession
 import minicode.interactive as interactive_module
 
@@ -77,6 +88,7 @@ class FakeSession:
 class FakeInteractiveAgent:
     def __init__(self, workspace: Path) -> None:
         self.session = FakeSession(workspace)
+        self.memory_store = MemoryStore(SQLiteStore(workspace))
         self.tasks: list[str] = []
         self.histories: list[list[dict[str, str]]] = []
         self.request_approval = False
@@ -237,8 +249,10 @@ class FakePartialStreamAgent(FakeInteractiveAgent):
 
 
 class FakeConversationLLM:
-    def __init__(self, intent="conversation"):
+    def __init__(self, intent="conversation", analysis=None):
         self.intent = intent
+        self.analysis = analysis or MemoryAnalysis(operation=MemoryOperation.NONE)
+        self.contexts: list[str] = []
 
     def classify_intent(self, task):
         if isinstance(self.intent, Exception):
@@ -248,10 +262,66 @@ class FakeConversationLLM:
     def next_response(self, task, context, steps, tools, on_text_delta=None):
         assert tools == []
         assert steps == []
+        self.contexts.append(context)
         return LLMResponse(
             thought="conversation",
             final_answer=f"conversation:{task}",
         )
+
+    def analyze_memory(self, task, answer=None):
+        return self.analysis
+
+
+def _personal_preference(*, content="Prefer concise Chinese answers."):
+    return MemoryCandidate(
+        memory_type=MemoryType.USER_PREFERENCE,
+        title="Explicit user memory",
+        content=content,
+        tags=["explicit-memory"],
+        source_trace_id="conversation",
+        confidence=1.0,
+        importance=0.9,
+        semantic_key="preference:response-style",
+        scope="global",
+        source_kind=MemorySourceKind.CONVERSATION_EXPLICIT,
+    )
+
+
+def _procedural_memory():
+    return MemoryCandidate(
+        memory_type=MemoryType.PROCEDURAL,
+        title="repo_summary: successful workflow",
+        content="Procedure: list_files -> read_file -> git_diff",
+        tags=["repo_summary"],
+        source_trace_id="trace-workflow",
+        confidence=0.8,
+        importance=0.7,
+        semantic_key="workflow:repo_summary",
+        scope="project",
+    )
+
+
+def _inspect_all():
+    return MemoryAnalysis(
+        operation=MemoryOperation.INSPECT,
+        category=MemoryCategory.ALL,
+    )
+
+
+def _remember_preference():
+    return MemoryAnalysis(
+        operation=MemoryOperation.REMEMBER,
+        category=MemoryCategory.PERSONAL,
+        candidates=[MemoryAnalysisCandidate(
+            memory_type=MemoryType.USER_PREFERENCE,
+            content="Prefer concise answers.",
+            semantic_key="preference:response-style",
+            scope="global",
+            confidence=1.0,
+            importance=0.9,
+            explicit=True,
+        )],
+    )
 
 
 def test_interactive_conversation_skips_agent_run_and_trace(tmp_path, monkeypatch):
@@ -277,6 +347,159 @@ def test_interactive_conversation_skips_agent_run_and_trace(tmp_path, monkeypatc
     assert "Trace:" not in result.output
     assert fake_agent.tasks == []
     assert not trace_path.exists()
+
+
+def test_interactive_conversation_injects_personal_memory_without_agent_run_or_trace(
+    tmp_path,
+    monkeypatch,
+):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.llm = FakeConversationLLM(intent="conversation")
+    preference = fake_agent.memory_store.add_memory(_personal_preference())
+    trace_path = tmp_path / ".minicode" / "traces" / "empty.jsonl"
+    trace_path.parent.mkdir(parents=True)
+    trace_path.touch()
+    fake_agent.trace = SimpleNamespace(path=trace_path)
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="你好\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert fake_agent.tasks == []
+    assert preference.content in fake_agent.llm.contexts[0]
+    assert "Trace:" not in result.output
+    assert not trace_path.exists()
+
+
+def test_interactive_memory_inspection_reports_personal_and_workflow_records(
+    tmp_path,
+    monkeypatch,
+):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.llm = FakeConversationLLM(intent="memory", analysis=_inspect_all())
+    fake_agent.memory_store.add_memory(_personal_preference())
+    fake_agent.memory_store.add_memory(_procedural_memory())
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="你对我的记忆是什么\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert "个人记忆" in result.output
+    assert "流程记忆" in result.output
+    assert "Trace:" not in result.output
+    assert fake_agent.tasks == []
+
+
+def test_interactive_no_memory_blocks_explicit_write(tmp_path, monkeypatch):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.llm = FakeConversationLLM(
+        intent="memory",
+        analysis=_remember_preference(),
+    )
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path), "--no-memory"],
+        input="记住我偏好简洁回答\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert "Memory writes are disabled" in result.output
+    assert fake_agent.memory_store.list_memory() == []
+    assert "Trace:" not in result.output
+    assert fake_agent.tasks == []
+
+
+def test_interactive_memory_slash_commands_skip_agent_and_mutate_selected_rows(
+    tmp_path,
+    monkeypatch,
+):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.llm = FakeConversationLLM(intent="conversation")
+    first = fake_agent.memory_store.add_memory(_personal_preference())
+    second = fake_agent.memory_store.add_memory(
+        _personal_preference(content="Prefer detailed English answers.").model_copy(
+            update={"semantic_key": "preference:response-detail"}
+        )
+    )
+    trace_path = tmp_path / ".minicode" / "traces" / "empty.jsonl"
+    trace_path.parent.mkdir(parents=True)
+    trace_path.touch()
+    fake_agent.trace = SimpleNamespace(path=trace_path)
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input=(
+            "/memory\n"
+            "/memory search concise\n"
+            f"/memory forget {first.id}\n"
+            f"/memory delete {second.id}\n"
+            "/exit\n"
+        ),
+    )
+
+    assert result.exit_code == 0
+    assert first.id in result.output
+    assert "Trace:" not in result.output
+    assert fake_agent.tasks == []
+    assert not trace_path.exists()
+    records = {item.id: item for item in fake_agent.memory_store.list_records()}
+    assert records[first.id].status is MemoryStatus.FORGOTTEN
+    assert second.id not in records
+
+
+def test_interactive_ambiguous_forget_lists_choices_without_writing(
+    tmp_path,
+    monkeypatch,
+):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.llm = FakeConversationLLM(intent="conversation")
+    first = fake_agent.memory_store.add_memory(_personal_preference())
+    second = fake_agent.memory_store.add_memory(
+        _personal_preference(content="Prefer concise English answers.").model_copy(
+            update={"semantic_key": "preference:response-length"}
+        )
+    )
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="/memory forget concise\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert first.id in result.output
+    assert second.id in result.output
+    assert {
+        item.status for item in fake_agent.memory_store.list_records()
+    } == {MemoryStatus.ACTIVE}
 
 
 def test_interactive_intent_failure_fails_closed_to_agent_run(tmp_path, monkeypatch):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 
 import typer
 
@@ -12,6 +13,8 @@ except ImportError:  # pragma: no cover - optional on some Python platforms
 from minicode.agent.events import AgentEvent, ApprovalRequest
 from minicode.agent.loop import Agent
 from minicode.llm.base import IntentClassificationError
+from minicode.memory.conversation import ConversationMemoryService, MemoryRequestResult
+from minicode.memory.models import MemoryCategory
 from minicode.runtime.conversation import ConversationSession
 
 
@@ -24,6 +27,12 @@ class InteractiveShell:
         self.agent = agent
         self.persist_memory = persist_memory
         self.conversation = ConversationSession()
+        state = agent.session.state()
+        self.memory = ConversationMemoryService(
+            agent.memory_store,
+            project_scope=f"project:{state.project_name.casefold()}",
+            writes_enabled=persist_memory,
+        )
         self._streamed_parts: list[str] = []
         self._streaming_line_open = False
 
@@ -60,9 +69,12 @@ class InteractiveShell:
             if task == "/help":
                 self._print_help()
                 continue
-
             try:
-                self._run_turn(task)
+                if task == "/memory" or task.startswith("/memory "):
+                    self._run_memory_command(task)
+                    self._remove_empty_trace()
+                else:
+                    self._run_turn(task)
             except KeyboardInterrupt:
                 self._finish_stream_segment()
                 typer.echo("Cancelled.")
@@ -76,8 +88,27 @@ class InteractiveShell:
     def _run_turn(self, task: str) -> None:
         self._streamed_parts = []
         self._streaming_line_open = False
-        if self._run_conversation_turn(task):
+        intent = self._classify_intent(task)
+        if intent == "memory":
+            self._run_memory_turn(task)
             return
+        if intent == "conversation":
+            self._run_conversation_turn(task)
+            return
+        self._run_workspace_turn(task)
+
+    def _classify_intent(self, task: str) -> str:
+        llm = getattr(self.agent, "llm", None)
+        classify = getattr(llm, "classify_intent", None)
+        if not callable(classify):
+            return "workspace_task"
+        try:
+            intent = classify(task)
+        except (IntentClassificationError, RuntimeError, ValueError):
+            return "workspace_task"
+        return intent if intent in {"conversation", "memory"} else "workspace_task"
+
+    def _run_workspace_turn(self, task: str) -> None:
         result = self.agent.run(
             task,
             persist_memory=self.persist_memory,
@@ -99,22 +130,18 @@ class InteractiveShell:
         typer.echo(f"Trace: {result.trace_path}")
         typer.echo("")
 
-    def _run_conversation_turn(self, task: str) -> bool:
+    def _run_conversation_turn(self, task: str) -> None:
         """Answer ordinary chat without entering the persisted Agent runtime."""
         llm = getattr(self.agent, "llm", None)
-        classify = getattr(llm, "classify_intent", None)
-        if not callable(classify):
-            return False
-        try:
-            intent = classify(task)
-        except (IntentClassificationError, RuntimeError, ValueError):
-            return False
-        if intent != "conversation":
-            return False
-
+        memory_context = self.memory.context_for(task)
         history = self.conversation.snapshot()
-        context = "Conversation history:\n" + "\n".join(
-            f"{item['role']}: {item['content']}" for item in history
+        context = "\n\n".join(
+            (
+                memory_context.text,
+                "Conversation history:\n" + "\n".join(
+                    f"{item['role']}: {item['content']}" for item in history
+                ),
+            )
         )
         try:
             response = llm.next_response(
@@ -136,9 +163,77 @@ class InteractiveShell:
             typer.echo(answer)
         self.conversation.append("user", task)
         self.conversation.append("assistant", answer)
+        if self.persist_memory:
+            self.memory.learn_from_turn(task, answer, llm)
         self._remove_empty_trace()
         typer.echo("")
-        return True
+
+    def _run_memory_turn(self, task: str) -> None:
+        llm = getattr(self.agent, "llm", None)
+        result = self.memory.handle_memory_request(task, llm)
+        message = self._render_memory_result(result)
+        typer.echo(message)
+        self.conversation.append("user", task)
+        self.conversation.append("assistant", message)
+        self._remove_empty_trace()
+        typer.echo("")
+
+    def _run_memory_command(self, task: str) -> None:
+        try:
+            parts = shlex.split(task)
+        except ValueError as exc:
+            typer.echo(f"Invalid /memory command: {exc}")
+            return
+        args = tuple(parts[1:])
+        categories = {
+            (): MemoryCategory.ALL,
+            ("list",): MemoryCategory.ALL,
+            ("list", "personal"): MemoryCategory.PERSONAL,
+            ("list", "project"): MemoryCategory.PROJECT,
+            ("list", "workflow"): MemoryCategory.WORKFLOW,
+        }
+        category = categories.get(args)
+        if category is not None:
+            typer.echo(self.memory.render_category(category))
+            return
+        if args and args[0] == "search":
+            query = " ".join(args[1:]).strip()
+            if not query:
+                typer.echo("Usage: /memory search QUERY")
+                return
+            results = self.memory.store.search_memory(
+                query,
+                limit=20,
+                scope=self.memory.project_scope,
+            )
+            if not results:
+                typer.echo("No matching memory.")
+                return
+            for item in results:
+                typer.echo(f"[{item.memory.id}] {item.memory.content}")
+            return
+        if args and args[0] in {"forget", "delete"}:
+            if not self.persist_memory:
+                typer.echo("Memory writes are disabled by --no-memory.")
+                return
+            value = " ".join(args[1:]).strip()
+            if not value:
+                typer.echo(f"Usage: /memory {args[0]} VALUE")
+                return
+            result = (
+                self.memory.forget_query(value)
+                if args[0] == "forget"
+                else self.memory.delete_id(value)
+            )
+            typer.echo(self._render_memory_result(result))
+            return
+        typer.echo("Unknown /memory command. Use /help for supported forms.")
+
+    @staticmethod
+    def _render_memory_result(result: MemoryRequestResult) -> str:
+        lines = [result.message] if result.message else []
+        lines.extend(f"[{item.id}] {item.content}" for item in result.choices)
+        return "\n".join(lines) or "No memory change."
 
     def _emit_text_delta(self, text: str) -> None:
         if text:
@@ -215,6 +310,11 @@ class InteractiveShell:
         typer.echo("Interactive commands:")
         typer.echo("  /help   Show this help")
         typer.echo("  /clear  Clear in-process conversation history")
+        typer.echo("  /memory  List personal, project, and workflow memory")
+        typer.echo("  /memory list [personal|project|workflow]")
+        typer.echo("  /memory search QUERY")
+        typer.echo("  /memory forget ID_OR_QUERY")
+        typer.echo("  /memory delete ID")
         typer.echo("  /exit   Exit MiniCode")
         typer.echo("  Ctrl-C  Cancel the current synchronous turn")
         typer.echo("Runtime commands:")
