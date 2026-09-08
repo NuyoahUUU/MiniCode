@@ -46,6 +46,16 @@ class PromptBuilder:
             (item for item in user_sections if item.type is ContextSectionType.TASK),
             None,
         )
+        if task_section is not None:
+            current_task_anchor = (
+                "[current_task source=runtime_task authority=user_context]\n"
+                f"{task_section.content}\n"
+                "Answer only this current task. Conversation history is background "
+                "and must not replace it."
+            )
+            runtime_context = "\n\n".join(
+                part for part in (runtime_context, current_task_anchor) if part
+            )
         task = task_section.content.removeprefix("Task: ").split("\n", 1)[0] if task_section else ""
         return ModelRequest(
             role=role,

@@ -179,6 +179,10 @@ def test_claude_analyzes_explicit_preference_as_strict_json():
     assert analysis.candidates[0].explicit is True
     assert payloads[0]["stream"] is False
     assert "tools" not in payloads[0]
+    system_prompt = payloads[0]["messages"][0]["content"]
+    normalized_prompt = " ".join(system_prompt.split())
+    assert "same language as the user's task" in normalized_prompt
+    assert "Never translate names, dates, code, or proper nouns" in normalized_prompt
 
 
 def test_claude_full_chat_completions_url_is_preserved():

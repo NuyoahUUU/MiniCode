@@ -28,6 +28,34 @@ class UnavailableLLM:
         raise MemoryAnalysisUnavailable("down")
 
 
+class AnswerSensitiveLLM:
+    """Models the provider misclassifying the assistant's memory claim."""
+
+    def __init__(self):
+        self.answers = []
+
+    def analyze_memory(self, task, answer=None):
+        self.answers.append(answer)
+        candidate = MemoryAnalysisCandidate(
+            memory_type=MemoryType.USER_FACT,
+            content="The user's name is Sun Liang.",
+            semantic_key="fact:user-name",
+            scope="global",
+            confidence=0.9 if answer is None else 1.0,
+            importance=0.9,
+            explicit=answer is not None,
+        )
+        return MemoryAnalysis(
+            operation=(
+                MemoryOperation.NONE
+                if answer is None
+                else MemoryOperation.REMEMBER
+            ),
+            category=MemoryCategory.PERSONAL,
+            candidates=[candidate],
+        )
+
+
 def _service(tmp_path, *, writes=True):
     return ConversationMemoryService(
         MemoryStore(SQLiteStore(tmp_path)),
@@ -102,6 +130,39 @@ def test_implicit_learning_requires_repeated_observation(tmp_path):
     assert first.status.value == "CANDIDATE"
     assert second.status.value == "ACTIVE"
     assert second.observation_count == 2
+
+
+def test_implicit_learning_analyzes_only_the_user_message(tmp_path):
+    service = _service(tmp_path)
+    llm = AnswerSensitiveLLM()
+
+    changed = service.learn_from_turn(
+        "我叫孙亮",
+        "好的，孙亮。我已经记住你的名字了。",
+        llm,
+    )
+
+    assert llm.answers == [None]
+    assert len(changed) == 1
+    assert changed[0].status is MemoryStatus.CANDIDATE
+    assert changed[0].semantic_key == "fact:user-name"
+
+
+def test_explicit_personal_list_includes_candidate_scores(tmp_path):
+    service = _service(tmp_path)
+    llm = AnswerSensitiveLLM()
+    service.learn_from_turn("我叫孙亮", "知道了。", llm)
+
+    rendered = service.render_category(
+        MemoryCategory.PERSONAL,
+        include_inactive=True,
+    )
+
+    assert "The user's name is Sun Liang." in rendered
+    assert "status=CANDIDATE" in rendered
+    assert "confidence=0.90" in rendered
+    assert "importance=0.90" in rendered
+    assert "observations=1" in rendered
 
 
 def test_no_memory_mode_allows_reads_but_blocks_all_writes(tmp_path):

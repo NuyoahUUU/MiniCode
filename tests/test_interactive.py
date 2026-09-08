@@ -253,6 +253,7 @@ class FakeConversationLLM:
         self.intent = intent
         self.analysis = analysis or MemoryAnalysis(operation=MemoryOperation.NONE)
         self.contexts: list[str] = []
+        self.analysis_calls = 0
 
     def classify_intent(self, task):
         if isinstance(self.intent, Exception):
@@ -269,6 +270,7 @@ class FakeConversationLLM:
         )
 
     def analyze_memory(self, task, answer=None):
+        self.analysis_calls += 1
         return self.analysis
 
 
@@ -329,6 +331,22 @@ def _remember_preference():
     )
 
 
+def _implicit_birthday_fact():
+    return MemoryAnalysis(
+        operation=MemoryOperation.NONE,
+        category=MemoryCategory.PERSONAL,
+        candidates=[MemoryAnalysisCandidate(
+            memory_type=MemoryType.USER_FACT,
+            content="The user's partner was born on July 15, 2003.",
+            semantic_key="fact:partner-birthday",
+            scope="global",
+            confidence=0.85,
+            importance=0.8,
+            explicit=False,
+        )],
+    )
+
+
 def test_interactive_conversation_skips_agent_run_and_trace(tmp_path, monkeypatch):
     fake_agent = FakeInteractiveAgent(tmp_path.resolve())
     fake_agent.llm = FakeConversationLLM()
@@ -352,6 +370,29 @@ def test_interactive_conversation_skips_agent_run_and_trace(tmp_path, monkeypatc
     assert "Trace:" not in result.output
     assert fake_agent.tasks == []
     assert not trace_path.exists()
+
+
+def test_interactive_conversation_forbids_unverified_memory_claims(
+    tmp_path,
+    monkeypatch,
+):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.llm = FakeConversationLLM()
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="我叫孙亮\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert "Do not claim that a newly stated fact was stored or remembered" in (
+        fake_agent.llm.contexts[0]
+    )
 
 
 def test_interactive_conversation_failure_removes_empty_trace(tmp_path, monkeypatch):
@@ -434,6 +475,37 @@ def test_interactive_memory_inspection_reports_personal_and_workflow_records(
     assert fake_agent.tasks == []
 
 
+def test_memory_intent_none_falls_back_to_conversation_learning(
+    tmp_path,
+    monkeypatch,
+):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.llm = FakeConversationLLM(
+        intent="memory",
+        analysis=_implicit_birthday_fact(),
+    )
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="My partner's birthday is 2003/07/15\n/exit\n",
+    )
+
+    records = fake_agent.memory_store.list_records(include_inactive=True)
+    assert result.exit_code == 0
+    assert "conversation:My partner's birthday is 2003/07/15" in result.output
+    assert "No memory change." not in result.output
+    assert len(records) == 1
+    assert records[0].semantic_key == "fact:partner-birthday"
+    assert records[0].status is MemoryStatus.CANDIDATE
+    assert fake_agent.llm.analysis_calls == 1
+    assert fake_agent.tasks == []
+
+
 def test_interactive_no_memory_blocks_explicit_write(tmp_path, monkeypatch):
     fake_agent = FakeInteractiveAgent(tmp_path.resolve())
     fake_agent.llm = FakeConversationLLM(
@@ -499,6 +571,37 @@ def test_interactive_memory_slash_commands_skip_agent_and_mutate_selected_rows(
     records = {item.id: item for item in fake_agent.memory_store.list_records()}
     assert records[first.id].status is MemoryStatus.FORGOTTEN
     assert second.id not in records
+
+
+def test_interactive_personal_list_includes_inactive_candidates(
+    tmp_path,
+    monkeypatch,
+):
+    fake_agent = FakeInteractiveAgent(tmp_path.resolve())
+    fake_agent.llm = FakeConversationLLM(intent="conversation")
+    candidate = fake_agent.memory_store.observe_candidate(
+        _personal_preference().model_copy(
+            update={
+                "status": MemoryStatus.CANDIDATE,
+                "source_kind": MemorySourceKind.CONVERSATION_INFERRED,
+                "confidence": 0.8,
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "minicode.cli.Agent.create",
+        lambda workspace, max_steps: fake_agent,
+    )
+
+    result = CliRunner().invoke(
+        app,
+        ["--workspace", str(tmp_path)],
+        input="/memory list personal\n/exit\n",
+    )
+
+    assert result.exit_code == 0
+    assert candidate.id in result.output
+    assert "status=CANDIDATE" in result.output
 
 
 def test_interactive_ambiguous_forget_lists_choices_without_writing(

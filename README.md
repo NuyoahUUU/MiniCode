@@ -105,6 +105,11 @@ Inside interactive mode:
 /memory delete mem_...
 ```
 
+`/memory` and natural-language inspection show active memory. Explicit
+`/memory list ...` commands are management views and also show inactive
+candidates with lifecycle status, confidence, importance, and observation
+count.
+
 From the shell:
 
 ```bash

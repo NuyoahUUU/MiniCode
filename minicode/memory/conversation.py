@@ -31,6 +31,7 @@ class MemoryRequestResult:
     message: str
     changed_records: tuple[MemoryRecord, ...] = ()
     choices: tuple[MemoryRecord, ...] = ()
+    inferred_candidates: tuple[MemoryAnalysisCandidate, ...] = ()
 
 
 class ConversationMemoryService:
@@ -86,20 +87,36 @@ class ConversationMemoryService:
             if any(not candidate.explicit for candidate in analysis.candidates):
                 return MemoryRequestResult(False, "Memory candidate rejected.")
             return self._write_candidates(analysis.candidates, explicit=True)
+        if analysis.operation is MemoryOperation.NONE:
+            return MemoryRequestResult(
+                False,
+                "",
+                inferred_candidates=tuple(analysis.candidates),
+            )
         return MemoryRequestResult(False, "")
 
     def learn_from_turn(self, task: str, answer: str, llm) -> tuple[MemoryRecord, ...]:
+        del answer
         try:
-            analysis = llm.analyze_memory(task, answer)
+            analysis = llm.analyze_memory(task)
             if not isinstance(analysis, MemoryAnalysis):
                 analysis = MemoryAnalysis.model_validate(analysis)
             if analysis.operation is not MemoryOperation.NONE:
                 return ()
-            if any(candidate.explicit for candidate in analysis.candidates):
-                return ()
-            return self._write_candidates(analysis.candidates, explicit=False).changed_records
+            return self.observe_inferred_candidates(analysis.candidates)
         except (RuntimeError, ValueError, TypeError):
             return ()
+
+    def observe_inferred_candidates(
+        self,
+        candidates: list[MemoryAnalysisCandidate] | tuple[MemoryAnalysisCandidate, ...],
+    ) -> tuple[MemoryRecord, ...]:
+        if any(candidate.explicit for candidate in candidates):
+            return ()
+        return self._write_candidates(
+            list(candidates),
+            explicit=False,
+        ).changed_records
 
     def list_category(
         self,
@@ -115,7 +132,12 @@ class ConversationMemoryService:
             if item.memory_type in types and self._scope_is_visible(item)
         ]
 
-    def render_category(self, category: MemoryCategory = MemoryCategory.ALL) -> str:
+    def render_category(
+        self,
+        category: MemoryCategory = MemoryCategory.ALL,
+        *,
+        include_inactive: bool = False,
+    ) -> str:
         sections = (
             (MemoryCategory.PERSONAL, "个人记忆"),
             (MemoryCategory.PROJECT, "项目记忆"),
@@ -131,11 +153,21 @@ class ConversationMemoryService:
             if section not in selected:
                 continue
             lines.append(f"{label}:")
-            records = self.list_category(section)
+            records = self.list_category(
+                section,
+                include_inactive=include_inactive,
+            )
             if not records:
                 lines.append("- 暂无")
             else:
-                lines.extend(f"- [{item.id}] {item.content}" for item in records)
+                lines.extend(
+                    f"- [{item.id}] {item.content} "
+                    f"(status={item.status.value}, "
+                    f"confidence={item.confidence:.2f}, "
+                    f"importance={item.importance:.2f}, "
+                    f"observations={item.observation_count})"
+                    for item in records
+                )
         return "\n".join(lines)
 
     def forget_query(self, query: str) -> MemoryRequestResult:

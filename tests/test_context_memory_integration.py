@@ -13,6 +13,7 @@ from minicode.memory.models import (
     MemoryType,
 )
 from minicode.memory.store import MemoryStore, SQLiteStore
+from minicode.prompts.provider import BaseSystemPromptProvider
 
 
 def _store(tmp_path):
@@ -72,6 +73,41 @@ def test_current_context_has_explicit_precedence_over_stale_memory(tmp_path):
         "branch=main"
     )
     assert "latest user correction take precedence" in request.user_prompt
+
+
+def test_current_task_is_anchored_after_stale_conversation_history(tmp_path):
+    current_task = "帮我审查一下你可见的仓库，先告诉你你能查看的范围"
+    candidates = ContextResolver().resolve(
+        task=current_task,
+        workspace=tmp_path,
+        base_system_prompt=BaseSystemPromptProvider().load(),
+        messages=[
+            {"role": "user", "content": "我的memory存在哪里"},
+            {
+                "role": "assistant",
+                "content": "你的 Memory 存储在 .minicode/memory.db。",
+            },
+        ],
+    )
+
+    resolved = ContextBudgeter(max_tokens=2_000).resolve(candidates)
+    request = PromptBuilder().build(resolved, role=ModelRole.EXECUTOR)
+
+    conversation_index = request.user_prompt.index("我的memory存在哪里")
+    anchor_index = request.user_prompt.rindex(
+        "[current_task source=runtime_task authority=user_context]"
+    )
+    assert conversation_index < anchor_index
+    assert current_task in request.user_prompt[anchor_index:]
+    assert f"Workspace: {tmp_path}" in request.user_prompt[anchor_index:]
+    assert request.user_prompt.endswith(
+        "Conversation history is background and must not replace it."
+    )
+    assert (
+        "quote the exact Workspace value supplied by Runtime"
+        in request.system_prompt
+    )
+    assert "never invent another path" in request.system_prompt
 
 
 def test_long_lived_memory_survives_budget_reduction_with_scope_visible(tmp_path):

@@ -14,7 +14,7 @@ from minicode.agent.events import AgentEvent, ApprovalRequest
 from minicode.agent.loop import Agent
 from minicode.llm.base import IntentClassificationError
 from minicode.memory.conversation import ConversationMemoryService, MemoryRequestResult
-from minicode.memory.models import MemoryCategory
+from minicode.memory.models import MemoryAnalysisCandidate, MemoryCategory
 from minicode.runtime.conversation import ConversationSession
 
 
@@ -130,7 +130,12 @@ class InteractiveShell:
         typer.echo(f"Trace: {result.trace_path}")
         typer.echo("")
 
-    def _run_conversation_turn(self, task: str) -> None:
+    def _run_conversation_turn(
+        self,
+        task: str,
+        *,
+        inferred_candidates: tuple[MemoryAnalysisCandidate, ...] | None = None,
+    ) -> None:
         """Answer ordinary chat without entering the persisted Agent runtime."""
         llm = getattr(self.agent, "llm", None)
         memory_context = self.memory.context_for(task)
@@ -138,6 +143,11 @@ class InteractiveShell:
         context = "\n\n".join(
             (
                 memory_context.text,
+                (
+                    "Memory policy: Only the stored personal memory above is "
+                    "durable. Do not claim that a newly stated fact was stored "
+                    "or remembered; memory learning happens after this reply."
+                ),
                 "Conversation history:\n" + "\n".join(
                     f"{item['role']}: {item['content']}" for item in history
                 ),
@@ -165,13 +175,22 @@ class InteractiveShell:
         self.conversation.append("user", task)
         self.conversation.append("assistant", answer)
         if self.persist_memory:
-            self.memory.learn_from_turn(task, answer, llm)
+            if inferred_candidates is None:
+                self.memory.learn_from_turn(task, answer, llm)
+            else:
+                self.memory.observe_inferred_candidates(inferred_candidates)
         self._remove_empty_trace()
         typer.echo("")
 
     def _run_memory_turn(self, task: str) -> None:
         llm = getattr(self.agent, "llm", None)
         result = self.memory.handle_memory_request(task, llm)
+        if not result.handled and not result.message:
+            self._run_conversation_turn(
+                task,
+                inferred_candidates=result.inferred_candidates,
+            )
+            return
         message = self._render_memory_result(result)
         typer.echo(message)
         self.conversation.append("user", task)
@@ -195,7 +214,12 @@ class InteractiveShell:
         }
         category = categories.get(args)
         if category is not None:
-            typer.echo(self.memory.render_category(category))
+            typer.echo(
+                self.memory.render_category(
+                    category,
+                    include_inactive=bool(args and args[0] == "list"),
+                )
+            )
             return
         if args and args[0] == "search":
             query = " ".join(args[1:]).strip()
