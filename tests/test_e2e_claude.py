@@ -64,10 +64,19 @@ def test_workspace(tmp_path):
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
     subprocess.run(
-        ["git", "commit", "-m", "Initial commit"],
+        [
+            "git",
+            "-c",
+            "user.name=MiniCode",
+            "-c",
+            "user.email=minicode@example.invalid",
+            "commit",
+            "-m",
+            "Initial commit",
+        ],
         cwd=tmp_path,
         check=True,
-        capture_output=True
+        capture_output=True,
     )
 
     return tmp_path
