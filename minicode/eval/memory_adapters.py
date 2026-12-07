@@ -6,7 +6,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from minicode.agent.loop import Agent
 from minicode.agent.models import (
@@ -43,6 +43,119 @@ MEMORY_OBSERVATION_CONTRACT_VERSION = "minicode-memory-observation-v1"
 
 
 @dataclass(frozen=True)
+class MemoryInjectionTrace:
+    """One retrieval result's journey from search to the model request.
+
+    The five states are mutually exclusive and cover every selected Memory:
+
+    * ``injected``: present in the built ``ModelRequest``;
+    * ``truncated``: the MEMORY section survived, but budget clipping removed
+      this Memory's text;
+    * ``not_injected``: the MEMORY section did not reach the request at all.
+
+    Records carry Memory identity and counts only. Memory bodies are never
+    copied into the trace, because retrieval can surface sensitive content.
+    """
+
+    selected_logical_ids: tuple[str, ...]
+    injected_logical_ids: tuple[str, ...]
+    truncated_logical_ids: tuple[str, ...]
+    not_injected_logical_ids: tuple[str, ...]
+    memory_section_present: bool
+    memory_section_truncated: bool
+    memory_section_dropped: bool
+    memory_tokens: int
+
+    def as_record(self) -> dict[str, object]:
+        return {
+            "contract_version": MEMORY_OBSERVATION_CONTRACT_VERSION,
+            "selected_count": len(self.selected_logical_ids),
+            "injected_count": len(self.injected_logical_ids),
+            "truncated_count": len(self.truncated_logical_ids),
+            "not_injected_count": len(self.not_injected_logical_ids),
+            "selected_logical_ids": list(self.selected_logical_ids),
+            "injected_logical_ids": list(self.injected_logical_ids),
+            "truncated_logical_ids": list(self.truncated_logical_ids),
+            "not_injected_logical_ids": list(self.not_injected_logical_ids),
+            "memory_section_present": self.memory_section_present,
+            "memory_section_truncated": self.memory_section_truncated,
+            "memory_section_dropped": self.memory_section_dropped,
+            "memory_tokens": self.memory_tokens,
+        }
+
+
+def trace_memory_injection(
+    *,
+    selected_logical_ids: tuple[str, ...],
+    memories: list[dict[str, Any]],
+    resolved,
+    model_request,
+    runtime_to_logical: dict[str, str],
+) -> MemoryInjectionTrace:
+    """Classify each selected Memory as injected, truncated, or not injected.
+
+    Selection already happened in the Store. This function observes only the
+    Context pipeline: it reads the resolved sections (including the Budgeter's
+    ``budget_truncated`` provenance flag and ``dropped_content_hashes``) and the
+    final model request text. It never mutates context or the Store.
+    """
+    request_text = f"{model_request.system_prompt}\n{model_request.user_prompt}"
+    memory_sections = [
+        item for item in resolved.sections if item.type.value == "memory"
+    ]
+    dropped_hashes = set(resolved.dropped_content_hashes)
+
+    section_present = bool(memory_sections)
+    section_truncated = any(
+        bool(item.provenance.get("budget_truncated")) for item in memory_sections
+    )
+    section_dropped = not section_present
+    memory_tokens = int(
+        getattr(resolved.usage, "memory_tokens", 0) or 0
+    )
+
+    injected: list[str] = []
+    truncated: list[str] = []
+    not_injected: list[str] = []
+    for logical_id in selected_logical_ids:
+        # A Memory counts as injected only if its own runtime identity is
+        # reproduced in the request the model receives.
+        runtime_id = next(
+            (
+                candidate
+                for candidate, mapped in runtime_to_logical.items()
+                if mapped == logical_id
+            ),
+            None,
+        )
+        present_in_request = bool(runtime_id) and runtime_id in request_text
+        # A clipped section can keep an ID line while dropping the Memory body,
+        # so a truncation marker downgrades every selected Memory to TRUNCATED
+        # even when the ID text survives. Reporting that as "injected" would
+        # let the truncation metric silently read as full delivery.
+        if present_in_request and not section_truncated:
+            injected.append(logical_id)
+        elif section_truncated:
+            truncated.append(logical_id)
+        elif section_dropped:
+            not_injected.append(logical_id)
+        else:
+            not_injected.append(logical_id)
+
+    del memories, dropped_hashes
+    return MemoryInjectionTrace(
+        selected_logical_ids=tuple(selected_logical_ids),
+        injected_logical_ids=tuple(injected),
+        truncated_logical_ids=tuple(truncated),
+        not_injected_logical_ids=tuple(not_injected),
+        memory_section_present=section_present,
+        memory_section_truncated=section_truncated,
+        memory_section_dropped=section_dropped,
+        memory_tokens=memory_tokens,
+    )
+
+
+@dataclass(frozen=True)
 class MemoryExtractionAdapterObservation:
     adapter_id: EvalAdapterId
     observed_tool_flow: tuple[str, ...]
@@ -75,6 +188,11 @@ class MemoryDownstreamRuntimeCohortObservation:
     selected_logical_ids: tuple[str, ...]
     injected_logical_ids: tuple[str, ...]
     model_request_memory_section_present: bool
+    truncated_logical_ids: tuple[str, ...] = ()
+    not_injected_logical_ids: tuple[str, ...] = ()
+    memory_section_truncated: bool = False
+    memory_section_dropped: bool = False
+    memory_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -337,20 +455,34 @@ class MemoryDownstreamAdapter:
                 selected_logical_ids = tuple(
                     runtime_to_logical[item.memory.id] for item in selected
                 )
-                injected_logical_ids = tuple(
-                    runtime_to_logical[runtime_id]
-                    for runtime_id in runtime_to_logical
-                    if runtime_id in model_request.user_prompt
-                    and runtime_to_logical[runtime_id] in selected_logical_ids
+                injection = trace_memory_injection(
+                    selected_logical_ids=selected_logical_ids,
+                    memories=memories,
+                    resolved=resolved,
+                    model_request=model_request,
+                    runtime_to_logical=runtime_to_logical,
                 )
                 runtime_cohorts.append(
                     MemoryDownstreamRuntimeCohortObservation(
                         cohort=cohort,
-                        selected_logical_ids=selected_logical_ids,
-                        injected_logical_ids=injected_logical_ids,
+                        selected_logical_ids=injection.selected_logical_ids,
+                        injected_logical_ids=injection.injected_logical_ids,
                         model_request_memory_section_present=(
                             "Retrieved memories:" in model_request.user_prompt
                         ),
+                        truncated_logical_ids=(
+                            injection.truncated_logical_ids
+                        ),
+                        not_injected_logical_ids=(
+                            injection.not_injected_logical_ids
+                        ),
+                        memory_section_truncated=(
+                            injection.memory_section_truncated
+                        ),
+                        memory_section_dropped=(
+                            injection.memory_section_dropped
+                        ),
+                        memory_tokens=injection.memory_tokens,
                     )
                 )
                 harness_cohorts.append(

@@ -101,6 +101,19 @@ class SecurityAuditPersistence(Protocol):
     ) -> str: ...
 
 
+class EvolutionArchivePersistence(Protocol):
+    def insert_evolution_candidate(self, record: dict[str, Any]) -> None: ...
+
+    def list_evolution_candidates(
+        self,
+        *,
+        run_id: str | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]: ...
+
+    def get_evolution_candidate(self, candidate_id: str) -> dict[str, Any] | None: ...
+
+
 class SQLiteMemoryPersistence:
     __slots__ = ("__backend",)
 
@@ -229,3 +242,32 @@ def security_audit_persistence(value: Any) -> SecurityAuditPersistence:
     ):
         return value
     return SQLiteSecurityAuditPersistence(value)
+
+
+class SQLiteEvolutionArchivePersistence:
+    __slots__ = ("__backend",)
+
+    def __init__(self, store: Any) -> None:
+        self.__backend = store
+
+    def insert_evolution_candidate(self, record: dict[str, Any]) -> None:
+        self.__backend._evolution_insert_candidate(record)
+
+    def list_evolution_candidates(
+        self,
+        *,
+        run_id: str | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        return self.__backend._evolution_list_candidates(run_id=run_id, limit=limit)
+
+    def get_evolution_candidate(self, candidate_id: str) -> dict[str, Any] | None:
+        return self.__backend._evolution_get_candidate(candidate_id)
+
+
+def evolution_archive_persistence(value: Any) -> EvolutionArchivePersistence:
+    if isinstance(value, SQLiteEvolutionArchivePersistence) or (
+        hasattr(value, "insert_evolution_candidate") and not hasattr(value, "db_path")
+    ):
+        return value
+    return SQLiteEvolutionArchivePersistence(value)

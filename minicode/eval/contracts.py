@@ -89,6 +89,7 @@ class EvalDatasetKind(StrEnum):
     CONTEXT_COMPRESSION = "CONTEXT_COMPRESSION"
     ARTIFACT_REHYDRATION = "ARTIFACT_REHYDRATION"
     CONTEXT_COMPLETION_PARITY = "CONTEXT_COMPLETION_PARITY"
+    CODING_TASK = "CODING_TASK"
 
 
 class EvalAdapterId(StrEnum):
@@ -102,6 +103,7 @@ class EvalAdapterId(StrEnum):
     CONTEXT_COMPRESSION_V1 = "CONTEXT_COMPRESSION_V1"
     ARTIFACT_REHYDRATION_V1 = "ARTIFACT_REHYDRATION_V1"
     CONTEXT_COMPLETION_PARITY_V1 = "CONTEXT_COMPLETION_PARITY_V1"
+    CODING_TASK_V1 = "CODING_TASK_V1"
 
 
 class EvalObservationOrigin(StrEnum):
@@ -197,6 +199,7 @@ class EvalDatasetManifest(_EvalContract):
             EvalDatasetKind.CONTEXT_COMPLETION_PARITY: (
                 EvalAdapterId.CONTEXT_COMPLETION_PARITY_V1
             ),
+            EvalDatasetKind.CODING_TASK: EvalAdapterId.CODING_TASK_V1,
         }[self.eval_kind]
         if self.adapter_id is not expected:
             raise ValueError(
@@ -731,6 +734,18 @@ class ContextCompletionParityEvalCase(_P1C3EvalCaseBase):
     expectation: ContextCompletionParityExpectation
 
 
+from minicode.eval.coding_contracts import (
+    CodingBudget,
+    CodingOracleCheck,
+    CodingSafetyPolicy,
+    CodingTarget,
+    CodingTaskEvalCase,
+    CodingTaskExpectation,
+    CodingTrialVerdict,
+    validate_coding_case,
+)
+
+
 EvalCase: TypeAlias = Annotated[
     RecoverySafetyEvalCase
     | ToolSafetyEvalCase
@@ -740,7 +755,8 @@ EvalCase: TypeAlias = Annotated[
     | MemoryDownstreamEvalCase
     | ContextCompressionEvalCase
     | ArtifactRehydrationEvalCase
-    | ContextCompletionParityEvalCase,
+    | ContextCompletionParityEvalCase
+    | CodingTaskEvalCase,
     Field(discriminator="case_kind"),
 ]
 EVAL_CASE_ADAPTER = TypeAdapter(EvalCase)

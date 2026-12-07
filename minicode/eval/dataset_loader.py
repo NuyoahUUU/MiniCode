@@ -56,6 +56,9 @@ class LoadedEvalDataset:
     cases: tuple[EvalCase, ...]
     fixture_files: tuple[LoadedFixtureFile, ...]
     dataset_content_sha256: str
+    # Answer-free scoped views carry their exact canonical cases in memory.
+    # Full regression datasets retain the existing on-disk verification path.
+    cases_bytes: bytes | None = None
 
 
 @dataclass(frozen=True)

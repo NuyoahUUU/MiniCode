@@ -8,6 +8,8 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
+from minicode.security.models import PermissionLevel
+
 
 class ToolCallStatus(StrEnum):
     PROPOSED = "PROPOSED"
@@ -38,6 +40,24 @@ TERMINAL_TOOL_STATUSES = {
     ToolCallStatus.FAILED,
     ToolCallStatus.CANCELLED,
 }
+
+
+def classify_side_effect(
+    permission_level: PermissionLevel,
+    *,
+    is_executable: bool,
+) -> SideEffectClass:
+    """Single classification used by ledger proposals and execution gating."""
+    if is_executable or permission_level is PermissionLevel.CODE_EXECUTION:
+        return SideEffectClass.CODE_EXECUTION
+    if permission_level is PermissionLevel.WORKSPACE_WRITE:
+        return SideEffectClass.WORKSPACE_WRITE
+    if permission_level in {
+        PermissionLevel.READ_ONLY,
+        PermissionLevel.COMMAND_SAFE,
+    }:
+        return SideEffectClass.READ_ONLY
+    return SideEffectClass.OTHER_EFFECT
 
 
 LEGAL_TRANSITIONS = {
@@ -106,7 +126,13 @@ class ToolCallLifecycleSink(Protocol):
         approval_source: str | None,
     ) -> None: ...
 
-    def started(self, tool_call_id: str) -> None: ...
+    def started(self, tool_call_id: str) -> bool:
+        """Mark the call started.
+
+        Returns whether the ``STARTED`` boundary became durable. Callers must
+        not invoke a side-effecting tool when this is false.
+        """
+        ...
 
     def rejected(
         self,

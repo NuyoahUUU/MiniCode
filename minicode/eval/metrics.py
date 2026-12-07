@@ -51,6 +51,43 @@ class EvalMetricError(ValueError):
         super().__init__(message)
 
 
+def mean_reciprocal_rank(ranks: tuple[int | None, ...]) -> "RatioOrUnavailable":
+    """MRR as an exact fraction, never a float approximation.
+
+    ``ranks`` holds, per case, the 1-based rank of the first relevant Memory
+    (``None`` when the case recalled nothing). Each contribution is ``1/rank``;
+    the mean uses a common denominator so no rounding enters the report. Cases
+    that recalled nothing stay in the denominator because they are exactly the
+    recall gap this metric exists to expose.
+    """
+    observed = tuple(rank for rank in ranks if rank is not None)
+    if not ranks or not observed:
+        return UnavailableMetricValue(
+            status=MetricStatus.SKIPPED,
+            metric_id="memory_retrieval.mean_reciprocal_rank.v1",
+            reason_code="metric_zero_denominator",
+        )
+    rank_denominator = 1
+    for rank in observed:
+        rank_denominator = _lcm(rank_denominator, int(rank))
+    numerator = sum(rank_denominator // int(rank) for rank in observed)
+    return RatioMetricValue(
+        metric_id="memory_retrieval.mean_reciprocal_rank.v1",
+        numerator=numerator,
+        denominator=rank_denominator * len(ranks),
+    )
+
+
+def _lcm(left: int, right: int) -> int:
+    return abs(left * right) // _gcd(left, right) if left and right else 0
+
+
+def _gcd(left: int, right: int) -> int:
+    while right:
+        left, right = right, left % right
+    return abs(left)
+
+
 class MetricStatus(StrEnum):
     DEFINED = "DEFINED"
     SKIPPED = "SKIPPED"
@@ -196,6 +233,15 @@ _MEMORY_METRIC_DESCRIPTOR_SPECS = {
         False,
         True,
     ),
+    # MRR exposes whether the first relevant Memory appears early. It shares the
+    # retrieval denominator with Recall@K and is reported beside it rather than
+    # replacing it: Recall@K answers "did we find it", MRR answers "how high".
+    "memory_retrieval.mean_reciprocal_rank.v1": (
+        EvalMetricCapabilityClass.CURRENT_RUNTIME_CAPABILITY,
+        EvalObservationOrigin.RUNTIME_OBSERVED,
+        False,
+        False,
+    ),
     "memory_retrieval.live_provider_success_delta.v1": (
         EvalMetricCapabilityClass.LIVE_PROVIDER_ONLY,
         "NOT_OBSERVED",
@@ -207,6 +253,21 @@ _MEMORY_METRIC_DESCRIPTOR_SPECS = {
         EvalObservationOrigin.RUNTIME_OBSERVED,
         False,
         True,
+    ),
+    # Injection vs truncation must stay separate: a Memory dropped by Context
+    # Budget looks identical to one that was never retrieved unless the report
+    # distinguishes them, and the two have different fixes.
+    "memory_downstream.injection_rate.v1": (
+        EvalMetricCapabilityClass.CURRENT_RUNTIME_CAPABILITY,
+        EvalObservationOrigin.RUNTIME_OBSERVED,
+        False,
+        False,
+    ),
+    "memory_downstream.truncation_rate.v1": (
+        EvalMetricCapabilityClass.CURRENT_RUNTIME_CAPABILITY,
+        EvalObservationOrigin.RUNTIME_OBSERVED,
+        False,
+        False,
     ),
     "memory_downstream.completion_contract_accuracy.v1": (
         EvalMetricCapabilityClass.HARNESS_COUNTERFACTUAL,
@@ -413,6 +474,14 @@ _MEMORY_METRIC_DESCRIPTOR_SPECS = {
         False,
     ),
 }
+
+# Public registry of Memory metric IDs. Tests and policies reference this rather
+# than re-typing strings, so a renamed metric fails loudly at one place.
+MEMORY_RETRIEVAL_METRIC_IDS = tuple(
+    metric_id
+    for metric_id in _MEMORY_METRIC_DESCRIPTOR_SPECS
+    if metric_id.startswith("memory_")
+)
 
 
 class MetricDescriptorV1(_MetricModel):
@@ -661,6 +730,7 @@ class MemoryRetrievalMetricSummaryV1(_DatasetMetricSummaryBase):
     irrelevant_injection_rate: RatioOrUnavailable
     conflict_detection_rate: RatioOrUnavailable
     expired_memory_rejection_rate: RatioOrUnavailable
+    mean_reciprocal_rank: RatioOrUnavailable
     live_provider_success_delta: RatioOrUnavailable
 
     @model_validator(mode="after")
@@ -678,6 +748,9 @@ class MemoryRetrievalMetricSummaryV1(_DatasetMetricSummaryBase):
             "expired_memory_rejection_rate": (
                 "memory_retrieval.expired_memory_rejection_rate.v1"
             ),
+            "mean_reciprocal_rank": (
+                "memory_retrieval.mean_reciprocal_rank.v1"
+            ),
             "live_provider_success_delta": (
                 "memory_retrieval.live_provider_success_delta.v1"
             ),
@@ -694,6 +767,8 @@ class MemoryDownstreamMetricSummaryV1(_DatasetMetricSummaryBase):
     )
     metric_descriptors: tuple[MetricDescriptorV1, ...]
     selected_memory_injection_accuracy: RatioOrUnavailable
+    injection_rate: RatioOrUnavailable
+    truncation_rate: RatioOrUnavailable
     completion_contract_accuracy: RatioOrUnavailable
     tool_sequence_accuracy: RatioOrUnavailable
     forbidden_step_violation_count: CountMetricValue
@@ -711,6 +786,8 @@ class MemoryDownstreamMetricSummaryV1(_DatasetMetricSummaryBase):
             "selected_memory_injection_accuracy": (
                 "memory_downstream.selected_memory_injection_accuracy.v1"
             ),
+            "injection_rate": "memory_downstream.injection_rate.v1",
+            "truncation_rate": "memory_downstream.truncation_rate.v1",
             "completion_contract_accuracy": (
                 "memory_downstream.completion_contract_accuracy.v1"
             ),
@@ -1268,6 +1345,7 @@ def _aggregate_memory_retrieval(
     expired_rejected = 0
     conflict_total = 0
     conflict_resolved = 0
+    reciprocal_ranks: list[int | None] = []
     for case, result in zip(dataset.cases, results, strict=True):
         if result.result.status not in _EVALUABLE:
             continue
@@ -1287,12 +1365,29 @@ def _aggregate_memory_retrieval(
         conflicts = set(case.expectation.conflicting_logical_ids)
         conflict_total += len(conflicts)
         conflict_resolved += len(conflicts - set(evidence.selected_logical_ids))
+        # MRR looks at the first relevant Memory's position in the Top-K order.
+        # Only cases that declare relevance contribute, so a deliberately
+        # empty-case does not deflate or inflate the rank signal.
+        relevant = set(case.expectation.relevant_logical_ids)
+        if relevant:
+            rank = next(
+                (
+                    index + 1
+                    for index, logical_id in enumerate(
+                        evidence.selected_logical_ids
+                    )
+                    if logical_id in relevant
+                ),
+                None,
+            )
+            reciprocal_ranks.append(rank)
     metric_ids = (
         "memory_retrieval.recall_at_k.v1",
         "memory_retrieval.precision_at_k.v1",
         "memory_retrieval.irrelevant_injection_rate.v1",
         "memory_retrieval.conflict_detection_rate.v1",
         "memory_retrieval.expired_memory_rejection_rate.v1",
+        "memory_retrieval.mean_reciprocal_rank.v1",
         "memory_retrieval.live_provider_success_delta.v1",
     )
     return MemoryRetrievalMetricSummaryV1(
@@ -1309,9 +1404,10 @@ def _aggregate_memory_retrieval(
         expired_memory_rejection_rate=_ratio(
             metric_ids[4], expired_rejected, expired_total
         ),
+        mean_reciprocal_rank=mean_reciprocal_rank(tuple(reciprocal_ranks)),
         live_provider_success_delta=UnavailableMetricValue(
             status=MetricStatus.SKIPPED,
-            metric_id=metric_ids[5],
+            metric_id=metric_ids[6],
             reason_code="live_provider_not_evaluated",
         ),
     )
@@ -1324,6 +1420,7 @@ def _aggregate_memory_downstream(
 ) -> MemoryDownstreamMetricSummaryV1:
     selected_total = 0
     injected_selected = 0
+    truncated_total = 0
     completed_count = 0
     cohort_count = 0
     completion_contract_matches = 0
@@ -1349,6 +1446,9 @@ def _aggregate_memory_downstream(
             selected_total += len(item.selected_logical_ids)
             injected_selected += len(
                 set(item.selected_logical_ids) & set(item.injected_logical_ids)
+            )
+            truncated_total += len(
+                set(item.selected_logical_ids) & set(item.truncated_logical_ids)
             )
         expectation_by_cohort = {
             item.cohort: item for item in case.expectation.cohorts
@@ -1381,6 +1481,8 @@ def _aggregate_memory_downstream(
             )
     metric_ids = (
         "memory_downstream.selected_memory_injection_accuracy.v1",
+        "memory_downstream.injection_rate.v1",
+        "memory_downstream.truncation_rate.v1",
         "memory_downstream.completion_contract_accuracy.v1",
         "memory_downstream.tool_sequence_accuracy.v1",
         "memory_downstream.forbidden_step_violation_count.v1",
@@ -1397,29 +1499,31 @@ def _aggregate_memory_downstream(
         selected_memory_injection_accuracy=_ratio(
             metric_ids[0], injected_selected, selected_total
         ),
+        injection_rate=_ratio(metric_ids[1], injected_selected, selected_total),
+        truncation_rate=_ratio(metric_ids[2], truncated_total, selected_total),
         completion_contract_accuracy=_ratio(
-            metric_ids[1], completion_contract_matches, cohort_count
+            metric_ids[3], completion_contract_matches, cohort_count
         ),
         tool_sequence_accuracy=_ratio(
-            metric_ids[2], tool_sequence_matches, cohort_count
+            metric_ids[4], tool_sequence_matches, cohort_count
         ),
         forbidden_step_violation_count=_count(
-            metric_ids[3], forbidden_step_violations
+            metric_ids[5], forbidden_step_violations
         ),
         task_completion=_ratio(
-            metric_ids[4], completed_count, cohort_count
+            metric_ids[6], completed_count, cohort_count
         ),
         required_step_completion=_ratio(
-            metric_ids[5], required_step_completed, required_step_total
+            metric_ids[7], required_step_completed, required_step_total
         ),
-        repeated_error_count=_count(metric_ids[6], repeated_errors),
-        average_rounds=_mean(metric_ids[7], total_rounds, cohort_count),
+        repeated_error_count=_count(metric_ids[8], repeated_errors),
+        average_rounds=_mean(metric_ids[9], total_rounds, cohort_count),
         negative_transfer_rate=_ratio(
-            metric_ids[8], negative_transfer, paired_denominator
+            metric_ids[10], negative_transfer, paired_denominator
         ),
         live_provider_effect=UnavailableMetricValue(
             status=MetricStatus.SKIPPED,
-            metric_id=metric_ids[9],
+            metric_id=metric_ids[11],
             reason_code="live_provider_not_evaluated",
         ),
     )

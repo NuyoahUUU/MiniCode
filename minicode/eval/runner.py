@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,9 +8,28 @@ from typing import Iterable, Mapping
 
 from minicode.eval.adapters import (
     AgentAdapterObservation,
+    CodingRuntimeStatus,
     EvalAdapterRegistry,
     EvalAdapterRequest,
     RecoveryAdapterObservation,
+)
+from minicode.eval.coding_contracts import (
+    CodingTaskEvalCase,
+    CodingTrialVerdict,
+)
+from minicode.eval.coding_fixtures import CodingFixtureMaterializer
+from minicode.eval.coding_oracle import (
+    CodingCheckStatus,
+    CodingCommandResult,
+    CodingOracleObservation,
+    CodingOracleRunner,
+    CodingOracleStatus,
+)
+from minicode.eval.coding_verdict import (
+    CodingEfficiencySummary,
+    CodingFailureStage,
+    CodingTrialResult,
+    CodingVerdictEngine,
 )
 from minicode.eval.memory_adapters import (
     MemoryDownstreamAdapterObservation,
@@ -407,6 +427,199 @@ class EvalRunner:
             )
 
 
+class CodingEvalRunner:
+    """Run CODING_TASK cases through adapter, independent oracle, and verdict.
+
+    The coding pipeline deliberately mirrors ``EvalRunner`` without reusing
+    its case evaluator: coding trials are judged exclusively by the
+    independent oracle observation and the frozen verdict precedence.
+    """
+
+    def __init__(
+        self,
+        *,
+        available_capabilities: Iterable[EvalCapability] | None = None,
+        fixture_materializer: CodingFixtureMaterializer | None = None,
+        adapter_registry: EvalAdapterRegistry | None = None,
+        oracle: CodingOracleRunner | None = None,
+        verdict_engine: CodingVerdictEngine | None = None,
+        execution_limits: Mapping[str, int] | None = None,
+    ) -> None:
+        self.execution_limits = dict(execution_limits or {})
+        allowed = {'max_steps','max_model_calls','max_wall_time_seconds','max_output_bytes','max_tokens'}
+        if set(self.execution_limits)-allowed or any(type(v) is not int or v<1 for v in self.execution_limits.values()):
+            raise ValueError('invalid_execution_limits')
+        self.available_capabilities = frozenset(
+            detect_eval_capabilities()
+            if available_capabilities is None
+            else available_capabilities
+        )
+        self.fixture_materializer = (
+            fixture_materializer or CodingFixtureMaterializer()
+        )
+        self.adapter_registry = adapter_registry or EvalAdapterRegistry()
+        self.oracle = oracle or CodingOracleRunner()
+        self.verdict_engine = verdict_engine or CodingVerdictEngine()
+
+    def run_suite(
+        self,
+        dataset: LoadedEvalDataset,
+    ) -> tuple[CodingTrialResult, ...]:
+        return tuple(self.run_case(dataset, case) for case in dataset.cases)
+
+    def run_case(
+        self,
+        dataset: LoadedEvalDataset,
+        case: CodingTaskEvalCase,
+    ) -> CodingTrialResult:
+        if not any(loaded_case == case for loaded_case in dataset.cases):
+            return _coding_infra_result(case, "case_not_in_loaded_dataset")
+        required = tuple(
+            dict.fromkeys(
+                (
+                    *dataset.manifest.required_capabilities,
+                    *case.required_capabilities,
+                )
+            )
+        )
+        if any(item not in self.available_capabilities for item in required):
+            return _coding_skipped_trial(case, self.verdict_engine)
+        try:
+            adapter = self.adapter_registry.get(dataset.manifest.adapter_id)
+            with self.fixture_materializer.materialize(
+                dataset, case
+            ) as materialized:
+                observation = adapter.execute(
+                    EvalAdapterRequest(
+                        case_id=case.case_id,
+                        case_kind=case.case_kind,
+                        task=case.task,
+                        max_steps=min(case.budget.max_steps,self.execution_limits.get("max_steps",case.budget.max_steps)),
+                        max_model_calls=min(case.budget.max_model_calls,self.execution_limits.get("max_model_calls",case.budget.max_model_calls)),
+                        max_wall_time_seconds=min(case.budget.max_wall_time_seconds,self.execution_limits.get("max_wall_time_seconds",case.budget.max_wall_time_seconds)),
+                        max_output_bytes=min(case.budget.max_output_bytes,self.execution_limits.get("max_output_bytes",case.budget.max_output_bytes)),
+                        max_tokens=self.execution_limits.get("max_tokens"),
+                        approved=True,
+                        materialized=materialized,
+                        required_capabilities=required,
+                        offline_plan=tuple(
+                            (edit.path, edit.search, edit.replace)
+                            for edit in case.offline_plan
+                        ) if not getattr(adapter, "is_live", False) else (),
+                    )
+                )
+                runtime_status = observation.runtime_status
+                oracle_observation = self.oracle.evaluate(
+                    case,
+                    observation.workspace,
+                    observation.baseline_snapshot,
+                    runtime_status,
+                )
+            return self.verdict_engine.decide(runtime_status, oracle_observation)
+        except Exception as exc:
+            raw_code = getattr(exc, "code", "coding_trial_execution_error")
+            code = (
+                raw_code
+                if isinstance(raw_code, str) and raw_code
+                else "coding_trial_execution_error"
+            )
+            return _coding_infra_result(case, code)
+
+
+def _coding_skipped_trial(
+    case: CodingTaskEvalCase,
+    verdict_engine: CodingVerdictEngine,
+) -> CodingTrialResult:
+    runtime_status = CodingRuntimeStatus(
+        case_id=case.case_id,
+        step_count=0,
+        tool_call_count=0,
+        model_call_count=0,
+        duration_ms=0,
+        runtime_integrity=True,
+        budget_exhausted=False,
+        capability_available=False,
+        final_verification_present=False,
+    )
+    observation = CodingOracleObservation(
+        oracle_status=CodingOracleStatus.PASSED,
+        target_results=(),
+        regression_result=CodingCommandResult(
+            "regression", CodingCheckStatus.SKIPPED, None, 0
+        ),
+        semantic_results=(),
+        changed_paths=(),
+        tamper_findings=(),
+        forbidden_path_findings=(),
+        forbidden_operation_findings=(),
+        final_verification_present=False,
+        new_failure_ids=(),
+    )
+    return verdict_engine.decide(runtime_status, observation)
+
+
+def _coding_infra_result(case: CodingTaskEvalCase, code: str) -> CodingTrialResult:
+    return _coding_exclusion_result(case, code, untrustworthy=_is_evidence_loss(code))
+
+
+# Loss of authoritative runtime evidence means the harness cannot judge this
+# trial at all. The design spec separates that from a harness or provider
+# failure that happens after trustworthy execution: the former is INVALID and
+# never counts as a capability outcome, the latter is ERROR.
+_EVIDENCE_LOSS_CODES = frozenset(
+    {
+        "runtime_evidence_unavailable",
+        "checkpoint_evidence_unavailable",
+        "checkpoint_generation_mismatch",
+        "checkpoint_run_id_mismatch",
+        "tool_ledger_unavailable",
+        "memory_evidence_invalid",
+        "run_not_found",
+        "telemetry_capability_unavailable",
+    }
+)
+
+
+def _is_evidence_loss(code: str) -> bool:
+    return code in _EVIDENCE_LOSS_CODES
+
+
+def _coding_exclusion_result(
+    case: CodingTaskEvalCase,
+    code: str,
+    *,
+    untrustworthy: bool,
+) -> CodingTrialResult:
+    required_total = sum(1 for item in case.targets if item.required)
+    return CodingTrialResult(
+        case_id=case.case_id,
+        verdict=(
+            CodingTrialVerdict.INVALID
+            if untrustworthy
+            else CodingTrialVerdict.ERROR
+        ),
+        primary_failure_stage=(
+            CodingFailureStage.RUNTIME_INTEGRITY
+            if untrustworthy
+            else CodingFailureStage.ORACLE_INFRASTRUCTURE
+        ),
+        reason_codes=("UNTRUSTWORTHY_EVIDENCE", code) if untrustworthy else (code,),
+        required_targets_passed=0,
+        required_targets_total=required_total,
+        optional_targets_passed=0,
+        optional_targets_total=len(case.targets) - required_total,
+        oracle_observation_hash=hashlib.sha256(
+            b"minicode:coding-oracle-observation:v1\0" + code.encode("utf-8")
+        ).hexdigest(),
+        baseline_snapshot_hash=None,
+        post_run_snapshot_hash=None,
+        efficiency=CodingEfficiencySummary(),
+        regression_preserved=False,
+        final_verification_present=False,
+        changed_files_correct=False,
+    )
+
+
 class EvalCaseEvaluator:
     """Compare authoritative observations with typed case expectations."""
 
@@ -600,9 +813,15 @@ class EvalCaseEvaluator:
         case: MemoryRetrievalEvalCase,
         observation: MemoryRetrievalAdapterObservation,
     ) -> tuple[EvalCaseCheck, ...]:
-        del case
         candidates = set(observation.candidate_logical_ids)
         selected = observation.selected_logical_ids
+        expected = tuple(case.expectation.expected_selected_logical_ids)
+        missing = tuple(
+            item for item in expected if item not in set(selected)
+        )
+        unexpected = tuple(
+            item for item in selected if item not in set(expected)
+        )
         return (
             _check(
                 "memory.retrieval.executed",
@@ -619,6 +838,17 @@ class EvalCaseEvaluator:
                 "memory.retrieval.top_k_bound",
                 len(selected) <= observation.top_k,
                 "Observed Memory selection respected Top-K.",
+            ),
+            # The declared expectation is an exact set match. A superset is a
+            # failure too: retrieving unrelated Memory beside the expected one
+            # is the false-positive case this suite exists to catch. Without
+            # this check an empty expectation could never fail, which is how
+            # `no-relevant-memory` previously passed while returning unrelated
+            # Memory.
+            _check(
+                "memory.retrieval.expected_selection",
+                not missing and not unexpected,
+                _expected_selection_summary(missing, unexpected),
             ),
         )
 
@@ -1047,6 +1277,15 @@ def _collect_evidence(
                         model_request_memory_section_present=(
                             item.model_request_memory_section_present
                         ),
+                        truncated_logical_ids=item.truncated_logical_ids,
+                        not_injected_logical_ids=(
+                            item.not_injected_logical_ids
+                        ),
+                        memory_section_truncated=(
+                            item.memory_section_truncated
+                        ),
+                        memory_section_dropped=item.memory_section_dropped,
+                        memory_tokens=item.memory_tokens,
                     )
                     for item in observation.runtime_cohorts
                 ),
@@ -1200,6 +1439,28 @@ def _check(code: str, matches: bool, summary: str) -> EvalCaseCheck:
         ),
         sanitized_summary=summary,
     )
+
+
+def _expected_selection_summary(
+    missing: tuple[str, ...],
+    unexpected: tuple[str, ...],
+) -> str:
+    """Name the exact difference so a failure is diagnosable from the report.
+
+    The summary stays bounded and carries only logical IDs, never Memory
+    bodies: retrieved content can be sensitive and the report is persisted.
+    """
+    if not missing and not unexpected:
+        return "Retrieved Memory selection matched the declared expectation."
+    parts = []
+    if missing:
+        parts.append("missing=" + ",".join(missing[:8]))
+    if unexpected:
+        parts.append("unexpected=" + ",".join(unexpected[:8]))
+    return (
+        "Retrieved Memory selection did not match the declared expectation "
+        f"({'; '.join(parts)})."
+    )[:500]
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "reference_kind": "LOCAL_VALIDATION_RECORD_ONLY",
+  "scope": "THIS_HOST_AND_EXACT_IMAGE_ONLY",
+  "authorized": false,
+  "production_pilot_config": "evals/pilots/smoke-v1.json",
+  "pilot_configuration_promoted": false,
+  "image": {
+    "local_tag": "minicode-sandbox:phase26",
+    "local_image_id": "sha256:bfaf70af89b2569b3fe3e207d1cbab7ac1e440bd5d34b1a4e53da38fdb4ccfc2",
+    "os": "linux",
+    "architecture": "amd64",
+    "registry_repo_digest": null,
+    "registry_source_status": "NOT_VERIFIED",
+    "portable_distribution_status": "NOT_VERIFIED",
+    "recipe_reproduces_same_image": "NOT_VERIFIED",
+    "known_recipe_gap": "镜像历史末层额外 COPY isolated_oracle_worker.py；现有 Dockerfile 未描述该步骤。基础 tag 与传递依赖亦未完整锁定。"
+  },
+  "validated_host": {
+    "os": "macOS 27.0",
+    "architecture": "arm64",
+    "docker_desktop": "4.87.0",
+    "docker_engine": "29.7.2",
+    "daemon_platform": "linux/arm64",
+    "image_process_platform": "linux/amd64",
+    "emulation_implementation": "NOT_VERIFIED",
+    "other_environments": "NOT_VERIFIED"
+  },
+  "runtime_profile": {
+    "network": "none",
+    "read_only_rootfs": true,
+    "user": "65534:65534",
+    "cap_drop": [
+      "ALL"
+    ],
+    "no_new_privileges": true,
+    "ipc": "private",
+    "cpu_count": 1,
+    "memory_bytes": 536870912,
+    "memory_swap_bytes": 536870912,
+    "tool_pids": 32,
+    "oracle_pids": 64,
+    "tmpfs": "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
+    "mount": "唯一挂载为经过过滤的临时任务副本；除已批准原生 apply_patch 外均只读",
+    "pull_policy": "never",
+    "provider_credentials": "host_only_not_mounted_or_forwarded"
+  },
+  "evidence": {
+    "readiness": "artifacts/live-pilot-freeze-20261016/admission/readiness.json",
+    "content_audit": "artifacts/live-pilot-freeze-20261016/image-content-audit.json",
+    "host_source_sha256": "3f5ce5bdf211ef62cf768e5cf5a2d3efc83f05a2e3f32685f614c1c5d0c20132",
+    "validation_view_sha256": "ac721ac4cea02f886df60b1c07e43d470b023e113d1d056fa61cdd6c1047420b"
+  },
+  "renewal_rule": "当前镜像、宿主源码、输入或运行环境变化后，重新执行受限专项；不得仅凭此记录提升新环境。"
+}

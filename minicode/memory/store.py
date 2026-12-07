@@ -22,9 +22,11 @@ from minicode.memory.models import (
     MemoryType,
 )
 from minicode.security.models import PermissionEvent
+from minicode.memory.scoring import DEFAULT_TERM_MATCH_STRATEGY, TermMatchStrategy
 from minicode.security.redaction import Redactor
 from minicode.persistence import (
     SQLiteArtifactPersistence,
+    SQLiteEvolutionArchivePersistence,
     SQLiteMemoryPersistence,
     SQLiteSecurityAuditPersistence,
     SQLiteSkillMetadataPersistence,
@@ -134,6 +136,10 @@ class SQLiteStore:
     def security_audit_persistence(self) -> SQLiteSecurityAuditPersistence:
         return SQLiteSecurityAuditPersistence(self)
 
+    @property
+    def evolution_archive_persistence(self) -> SQLiteEvolutionArchivePersistence:
+        return SQLiteEvolutionArchivePersistence(self)
+
     def initialize(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self.db_path) as conn:
@@ -221,6 +227,33 @@ class SQLiteStore:
                     created_at TEXT NOT NULL,
                     metadata TEXT NOT NULL
                 )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS evolution_archive (
+                    candidate_id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    parent_id TEXT,
+                    generation INTEGER NOT NULL,
+                    benchmark_id TEXT NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'code',
+                    code_diff TEXT NOT NULL,
+                    code_sha256 TEXT NOT NULL,
+                    harness_spec_hash TEXT NOT NULL,
+                    train_score REAL NOT NULL,
+                    holdout_score REAL,
+                    latency_ms REAL NOT NULL,
+                    token_cost TEXT NOT NULL,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    verdict TEXT NOT NULL,
+                    trace_ref TEXT NOT NULL,
+                    hypothesis_json TEXT NOT NULL DEFAULT '{}',
+                    metrics_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                )
+                """,
+                """
+                CREATE INDEX IF NOT EXISTS idx_evolution_archive_run_gen
+                    ON evolution_archive (run_id, generation)
                 """,
             )
             for statement in statements:
@@ -644,6 +677,90 @@ class SQLiteStore:
                 ],
             )
 
+    def _evolution_insert_candidate(self, record: dict[str, Any]) -> None:
+        code_diff = self.redactor.redact_text(str(record.get("code_diff", ""))).sanitized
+        hypothesis_json = self.redactor.redact_text(
+            str(record.get("hypothesis_json", "{}"))
+        ).sanitized
+        metrics_json = self.redactor.redact_text(
+            str(record.get("metrics_json", "{}"))
+        ).sanitized
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO evolution_archive (
+                    candidate_id, run_id, parent_id, generation, benchmark_id,
+                    mode, code_diff, code_sha256, harness_spec_hash,
+                    train_score, holdout_score, latency_ms, token_cost,
+                    total_tokens, verdict, trace_ref, hypothesis_json,
+                    metrics_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(record["candidate_id"]),
+                    str(record["run_id"]),
+                    record.get("parent_id"),
+                    int(record["generation"]),
+                    str(record["benchmark_id"]),
+                    str(record.get("mode", "code")),
+                    str(code_diff),
+                    str(record["code_sha256"]),
+                    str(record["harness_spec_hash"]),
+                    float(record["train_score"]),
+                    (
+                        float(record["holdout_score"])
+                        if record.get("holdout_score") is not None
+                        else None
+                    ),
+                    float(record["latency_ms"]),
+                    str(record["token_cost"]),
+                    int(record.get("total_tokens", 0)),
+                    str(record["verdict"]),
+                    str(record["trace_ref"]),
+                    str(hypothesis_json),
+                    str(metrics_json),
+                    str(record["created_at"]),
+                ),
+            )
+
+    def _evolution_list_candidates(
+        self,
+        *,
+        run_id: str | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            if run_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM evolution_archive
+                    WHERE run_id = ?
+                    ORDER BY generation ASC, created_at ASC, candidate_id ASC
+                    LIMIT ?
+                    """,
+                    (run_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM evolution_archive
+                    ORDER BY created_at DESC, candidate_id ASC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def _evolution_get_candidate(self, candidate_id: str) -> dict[str, Any] | None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM evolution_archive WHERE candidate_id = ?",
+                (candidate_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
     @staticmethod
     def _memory_supersede_conflicts(
         conn: sqlite3.Connection,
@@ -751,10 +868,11 @@ class MemoryStore:
         *,
         scope: str | None = None,
         memory_types: set[MemoryType] | None = None,
+        match_strategy: TermMatchStrategy = DEFAULT_TERM_MATCH_STRATEGY,
     ) -> list[MemorySearchResult]:
         from minicode.memory.scoring import MemoryScorer
 
-        scorer = MemoryScorer()
+        scorer = MemoryScorer(strategy=match_strategy)
         results: list[MemorySearchResult] = []
         for memory in self.list_memory(
             limit=1000,

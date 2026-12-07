@@ -1,0 +1,41 @@
+{
+  "test_groups": [
+    {
+      "file": "artifacts/live-pilot-preflight-fix-20261015/admission-final/isolation.xml",
+      "tests": 70,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "file": "artifacts/live-pilot-preflight-fix-20261015/admission-final/sandbox.xml",
+      "tests": 18,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "file": "artifacts/live-pilot-preflight-fix-20261015/admission-final/budget.xml",
+      "tests": 63,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "file": "artifacts/live-pilot-preflight-fix-20261015/affected-regression-final.xml",
+      "tests": 121,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  ],
+  "total_executions": 272,
+  "unique_test_nodes": 267,
+  "frozen_existing_files": 132,
+  "frozen_existing_files_changed": [],
+  "full_pytest": "NOT_RUN",
+  "make_ci": "NOT_RUN",
+  "held_out_tasks_executed": 0,
+  "paid_requests_sent": 0,
+  "authorized_flags_unchanged": true
+}

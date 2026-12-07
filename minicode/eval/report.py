@@ -411,6 +411,15 @@ def _dataset_identity(dataset: LoadedEvalDataset) -> DatasetIdentityV1:
 
 
 def _validate_batch(batch: EvalDatasetExecutionBatch) -> None:
+    if (
+        len(batch.dataset.cases) != batch.dataset.manifest.case_count
+        or batch.dataset.dataset_content_sha256
+        != batch.dataset.manifest.dataset_content_sha256
+    ):
+        raise EvalReportError(
+            "report_dataset_manifest_mismatch",
+            "Dataset cases and digest must match the complete manifest.",
+        )
     expected = tuple(item.case_id for item in batch.dataset.cases)
     actual = tuple(item.case_id for item in batch.results)
     if actual != expected or len(actual) != len(set(actual)):

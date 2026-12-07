@@ -1,0 +1,6 @@
+{
+  "scope": "PURE_SYNTHETIC_CONFIG_NO_NETWORK",
+  "provider_parameters_unsafe_blank_model_status": "PASS",
+  "synthetic_unconfirmed_price_with_no_cache_rule_status": "PASS",
+  "meaning": "Checker validates presence/shape incompletely; PASS is not external Provider verification. Not an executable pilot configuration."
+}

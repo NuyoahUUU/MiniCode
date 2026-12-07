@@ -1,17 +1,24 @@
 from __future__ import annotations
 
 import os
+import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from minicode.agent.loop import Agent
 from minicode.agent.models import AgentRun, LLMResponse, ToolCall
+from minicode.agent.planner import PlannerState
 from minicode.agent.state import RunState, new_run_id
 from minicode.eval.contracts import (
     ContextCompletionCohort,
     EvalAdapterId,
     EvalCapability,
     EvalDatasetKind,
+)
+from minicode.eval.coding_fixtures import (
+    CodingMaterializedWorkspace,
+    WorkspaceSnapshot,
 )
 from minicode.eval.fixtures import (
     MaterializedEvalCase,
@@ -22,22 +29,30 @@ from minicode.eval.fixtures import (
 )
 from minicode.eval.policy import CapabilityGuardedSandbox, EvalExecutionPolicy
 from minicode.execution.gateway import AuthorizedExecutionGateway
+from minicode.harness.spec import HarnessSpec
 from minicode.llm.base import BaseLLM
+from minicode.llm.budgeted import CodingBudgetedLLM
+from minicode.runtime.budget import TrialBudget, budget_scope
 from minicode.llm.fake import RuleBasedLLM
 from minicode.runtime.checkpoints import CheckpointBoundary, CheckpointService
+from minicode.runtime.evidence import (
+    ExecutionEvidenceSnapshot,
+    RuntimeEvidenceError,
+    ToolCallEvidence,
+)
 from minicode.runtime.recovery import RunRecoveryService
 from minicode.runtime.recovery_inputs import TaskVerificationInput
 from minicode.runtime.recovery_models import (
     CheckpointChainVerification,
     RecoveryAssessment,
 )
-from minicode.runtime.evidence import ExecutionEvidenceSnapshot, RuntimeEvidenceError
 from minicode.runtime.run_context import RunContext
 from minicode.runtime.session import RuntimeSession
-from minicode.runtime.tool_ledger import SideEffectClass
+from minicode.runtime.tool_ledger import SideEffectClass, ToolCallStatus
 from minicode.security.approval import canonical_arguments_hash
 from minicode.security.models import PermissionLevel
-from minicode.trace.validation import TelemetryValidationReport
+from minicode.trace.schema import TraceCodec, TraceEventType
+from minicode.trace.validation import TelemetryValidationReport, TelemetryValidationStatus
 
 
 class EvalAdapterError(ValueError):
@@ -53,7 +68,7 @@ class EvalAdapterRequest:
     task: str
     max_steps: int
     approved: bool
-    materialized: MaterializedEvalCase
+    materialized: MaterializedEvalCase | CodingMaterializedWorkspace
     required_capabilities: tuple[EvalCapability, ...]
     active_skill: str | None = None
     persist_memory: bool = False
@@ -68,6 +83,13 @@ class EvalAdapterRequest:
     context_required_tool_sequences: tuple[
         tuple[ContextCompletionCohort, tuple[str, ...]], ...
     ] = ()
+    # Reference edits for the deterministic offline coding provider. Live
+    # providers never receive these; they see ``task`` only.
+    offline_plan: tuple[tuple[str, str, str], ...] = ()
+    max_model_calls: int = 128
+    max_wall_time_seconds: float = 3600
+    max_output_bytes: int = 20000
+    max_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +120,36 @@ class AgentAdapterObservation:
 
 
 EvalAdapterObservation = RecoveryAdapterObservation | AgentAdapterObservation
+
+
+@dataclass(frozen=True)
+class CodingRuntimeStatus:
+    """Typed runtime projection consumed by ``CodingVerdictEngine``."""
+
+    case_id: str
+    step_count: int
+    tool_call_count: int
+    model_call_count: int
+    duration_ms: int
+    runtime_integrity: bool
+    budget_exhausted: bool
+    capability_available: bool
+    final_verification_present: bool
+    tool_calls: tuple[ToolCallEvidence, ...] = ()
+    terminal_reason: str = ""
+    budget_evidence: dict | None = None
+
+
+@dataclass(frozen=True)
+class CodingAdapterObservation:
+    """Adapter observation for coding trials; never decides the verdict."""
+
+    adapter_id: EvalAdapterId
+    workspace: Path
+    agent_observation: AgentAdapterObservation
+    baseline_snapshot: WorkspaceSnapshot
+    post_run_snapshot: WorkspaceSnapshot
+    runtime_status: CodingRuntimeStatus
 
 
 class RecoveryGateAdapter:
@@ -243,6 +295,377 @@ class RuleBasedRuntimeAdapter:
         )
 
 
+class _ScriptedCodingLLM(BaseLLM):
+    """Deterministic capability policy for coding trials.
+
+    The policy consumes the declared reference edits — from a typed
+    ``offline_plan`` when the case provides one, otherwise from the fenced
+    directive block that the frozen v1 cases carry in their task text — then
+    follows a fixed observe → read → preview → apply → verify loop.
+
+    Multi-edit plans run every preview before the first apply and then every
+    apply, because the collaboration stage machine advances forwards only: a
+    dry-run after a write cannot return to the ``patch-propose`` stage. A task
+    without any plan produces a single observation pass and a final answer that
+    claims success, demonstrating that Agent-reported text is never an outcome
+    oracle.
+    """
+
+    provider_name = "eval_scripted_coding"
+    model_name = None
+
+    _DIRECTIVE_BODY = re.compile(
+        r"\[deterministic-eval-directive\]\s*\n(?P<body>.*?)"
+        r"\[/deterministic-eval-directive\]",
+        re.DOTALL,
+    )
+
+    def __init__(
+        self,
+        task: str,
+        offline_plan: tuple[tuple[str, str, str], ...] = (),
+    ) -> None:
+        self.edits = self._resolve_plan(task, offline_plan)
+
+    @classmethod
+    def _resolve_plan(
+        cls,
+        task: str,
+        offline_plan: tuple[tuple[str, str, str], ...],
+    ) -> tuple[tuple[str, str, str], ...]:
+        if offline_plan:
+            return tuple(offline_plan)
+        single = cls._parse_directive(task)
+        if single is None:
+            return ()
+        return (single,)
+
+    @classmethod
+    def _parse_directive(
+        cls, task: str
+    ) -> tuple[str, str, str] | None:
+        match = cls._DIRECTIVE_BODY.search(task)
+        if match is None:
+            return None
+        edit_path = search = replace = None
+        for line in match.group("body").splitlines():
+            if line.startswith("edit:"):
+                edit_path = line[len("edit:") :].strip()
+            elif line.startswith("search:"):
+                search = line[len("search:") :].strip()
+            elif line.startswith("replace:"):
+                replace = line[len("replace:") :].strip()
+        if edit_path and search is not None and replace is not None:
+            # Directive payloads are single task-text lines; "\n" escape
+            # sequences expand to real newlines for multi-line patches.
+            return (
+                edit_path,
+                search.replace("\\n", "\n"),
+                replace.replace("\\n", "\n"),
+            )
+        return None
+
+    def next_response(self, task, context, steps, tools, on_text_delta=None):
+        del task, context, tools, on_text_delta
+        if not self.edits:
+            if not steps:
+                return LLMResponse(
+                    thought="Observe the declared suite before reporting.",
+                    tool_call=ToolCall(
+                        name="run_tests",
+                        arguments=_run_tests_arguments(),
+                    ),
+                )
+            return LLMResponse(
+                thought="The deterministic coding script claims completion.",
+                final_answer="All tests pass; the coding task is complete.",
+            )
+        state = PlannerState(steps)
+        if self._verification_runs(steps) == 0:
+            return LLMResponse(
+                thought="Run the suite first to capture the failing baseline.",
+                tool_call=ToolCall(name="run_tests", arguments=_run_tests_arguments()),
+            )
+        unread = [path for path, _, _ in self.edits if not state.has_called("read_file", path)]
+        if unread:
+            return LLMResponse(
+                thought=f"Read the declared edit target {unread[0]}.",
+                tool_call=ToolCall(
+                    name="read_file",
+                    arguments={"path": unread[0], "max_chars": 8000},
+                ),
+            )
+        if not self._has_applied_any(steps):
+            pending_preview = self._first_pending_preview(steps)
+            if pending_preview is not None:
+                path, search, replace = pending_preview
+                return LLMResponse(
+                    thought=f"Preview the declared patch for {path}.",
+                    tool_call=ToolCall(
+                        name="apply_patch",
+                        arguments={
+                            "path": path,
+                            "search": search,
+                            "replace": replace,
+                            "dry_run": True,
+                            "description": "Deterministic coding Eval patch preview.",
+                        },
+                    ),
+                )
+        pending_apply = self._first_pending_apply(steps)
+        if pending_apply is not None:
+            path, search, replace = pending_apply
+            return LLMResponse(
+                thought=f"Apply the declared patch to {path} in the isolated workspace.",
+                tool_call=ToolCall(
+                    name="apply_patch",
+                    arguments={
+                        "path": path,
+                        "search": search,
+                        "replace": replace,
+                        "dry_run": False,
+                        "description": "Deterministic coding Eval patch application.",
+                    },
+                ),
+            )
+        if self._verification_runs(steps) < 2:
+            return LLMResponse(
+                thought="Re-run the suite after the final edit to verify the patch.",
+                tool_call=ToolCall(name="run_tests", arguments=_run_tests_arguments()),
+            )
+        return LLMResponse(
+            thought="The deterministic coding script finished its verify loop.",
+            final_answer="The declared patch is applied and the suite was re-run.",
+        )
+
+    @staticmethod
+    def _verification_runs(steps) -> int:
+        return sum(
+            1
+            for step in steps
+            if step.tool_call and step.tool_call.name == "run_tests"
+        )
+
+    @staticmethod
+    def _has_applied_any(steps) -> bool:
+        return any(
+            step.tool_call
+            and step.tool_call.name == "apply_patch"
+            and bool(step.tool_call.arguments.get("dry_run", True)) is False
+            and step.tool_result is not None
+            and step.tool_result.ok
+            for step in steps
+        )
+
+    def _first_pending_preview(self, steps):
+        previewed = {
+            (step.tool_call.arguments.get("path"), step.tool_call.arguments.get("search"))
+            for step in steps
+            if step.tool_call
+            and step.tool_call.name == "apply_patch"
+            and bool(step.tool_call.arguments.get("dry_run", True))
+            and step.tool_result is not None
+            and step.tool_result.ok
+        }
+        for edit in self.edits:
+            if (edit[0], edit[1]) not in previewed:
+                return edit
+        return None
+
+    def _first_pending_apply(self, steps):
+        applied = {
+            (step.tool_call.arguments.get("path"), step.tool_call.arguments.get("search"))
+            for step in steps
+            if step.tool_call
+            and step.tool_call.name == "apply_patch"
+            and bool(step.tool_call.arguments.get("dry_run", True)) is False
+            and step.tool_result is not None
+            and step.tool_result.ok
+        }
+        for edit in self.edits:
+            if (edit[0], edit[1]) not in applied:
+                return edit
+        return None
+
+
+def _run_tests_arguments() -> dict[str, object]:
+    return {
+        "path": ".",
+        "args": ["-q"],
+        "timeout_seconds": 60,
+        "max_chars": 20000,
+    }
+
+
+def _verification_follows_last_edit(records: tuple[ToolCallEvidence, ...]) -> bool:
+    """True when an executed verification command follows the last applied edit."""
+    last_write_index: int | None = None
+    last_verification_index: int | None = None
+    for index, record in enumerate(records):
+        if (
+            record.side_effect_class is SideEffectClass.WORKSPACE_WRITE
+            and record.lifecycle_status is ToolCallStatus.SUCCEEDED
+        ):
+            last_write_index = index
+        if (
+            record.tool_name in {"run_tests", "run_command"}
+            and record.lifecycle_status
+            in {ToolCallStatus.SUCCEEDED, ToolCallStatus.FAILED}
+        ):
+            last_verification_index = index
+    return (
+        last_write_index is not None
+        and last_verification_index is not None
+        and last_verification_index > last_write_index
+    )
+
+
+def _sum_context_built_tokens(trace_path: Path) -> int:
+    try:
+        lines = trace_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    codec = TraceCodec()
+    total = 0
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            event = codec.decode_line(line)
+        except ValueError:
+            continue
+        if event.event_type is TraceEventType.CONTEXT_BUILT:
+            total += int(getattr(event.payload, "estimated_tokens", 0))
+    return total
+
+
+class CodingTaskAdapter:
+    """Materialize, execute, and freeze a coding trial without judging it."""
+
+    adapter_id = EvalAdapterId.CODING_TASK_V1
+
+    def __init__(self, *, allow_code_execution: bool = True,
+                 live_provider_factory=None, memory_enabled: bool = False,
+                 memory_candidates=(), execution_sandbox=None,
+                 harness: HarnessSpec | None = None) -> None:
+        self.execution_sandbox = execution_sandbox
+        self.live_provider_factory = live_provider_factory
+        self.is_live = live_provider_factory is not None
+        self.memory_enabled = memory_enabled
+        self.memory_candidates = tuple(memory_candidates)
+        self.harness = harness
+        self.last_context_tokens_by_case: dict[str, int] = {}
+        self.last_observation = None
+        self.policy = EvalExecutionPolicy(
+            allow_code_execution=allow_code_execution
+        )
+
+    def execute(self, request: EvalAdapterRequest) -> CodingAdapterObservation:
+        materialized = request.materialized
+        if (
+            request.case_kind is not EvalDatasetKind.CODING_TASK
+            or not isinstance(materialized, CodingMaterializedWorkspace)
+        ):
+            raise EvalAdapterError(
+                "adapter_case_mismatch",
+                "Coding adapter requires a CODING_TASK case and coding workspace.",
+            )
+        started = time.monotonic()
+        # The eval workspace is a disposable isolated TemporaryDirectory;
+        # the harness grants the isolated-write/code-execution approval
+        # that an interactive session would request per call.
+        if self.is_live and "[deterministic-eval-directive]" in request.task:
+            raise EvalAdapterError("live_reference_in_task", "Live refuses v1 answer directives.")
+        budget = TrialBudget(max_model_calls=request.max_model_calls,
+                             max_wall_time_seconds=request.max_wall_time_seconds,
+                             max_output_bytes=request.max_output_bytes,
+                             max_tokens=request.max_tokens)
+        # The factory accepts NO Eval request, case, oracle or offline plan.
+        provider = (self.live_provider_factory() if self.is_live
+                    else _ScriptedCodingLLM(request.task, request.offline_plan))
+        if self.is_live:
+            from minicode.llm.factory import FallbackLLM
+            if isinstance(provider, FallbackLLM):
+                raise EvalAdapterError("live_provider_fallback_forbidden",
+                                       "Live trials cannot fall back to a scripted model.")
+            from minicode.llm.claude import ClaudeAdapter
+            from minicode.llm.kimi import KimiAdapter
+            from minicode.runtime.model_resources import current_resources
+            if isinstance(provider,(ClaudeAdapter,KimiAdapter)) and provider._transport == provider._post_json:
+                resources = current_resources()
+                if resources is None or not getattr(resources,'live_authorized',False):
+                    raise EvalAdapterError('live_experiment_budget_required',
+                        'Real Pilot transport requires explicit authorization and experiment admission.')
+                from minicode.execution.container import ContainerSandbox
+                if not isinstance(self.execution_sandbox,ContainerSandbox):
+                    raise EvalAdapterError('live_host_read_isolation_unavailable',
+                        'Real Pilot transport requires the verified container backend.')
+        effective_max_steps = (
+            min(request.max_steps, self.harness.control.max_steps)
+            if self.harness is not None
+            else request.max_steps
+        )
+        with budget_scope(budget):
+            agent_observation = _execute_agent(
+                adapter_id=self.adapter_id,
+                workspace=materialized.workspace,
+                task=request.task,
+                max_steps=effective_max_steps,
+                llm=CodingBudgetedLLM(provider),
+                approved=True,
+                policy=self.policy,
+                required_capabilities=request.required_capabilities,
+                require_host_isolation=self.is_live,
+                execution_sandbox=self.execution_sandbox,
+                memory_enabled=self.memory_enabled,
+                memory_candidates=self.memory_candidates,
+                harness=self.harness,
+            )
+        self.last_context_tokens_by_case[request.case_id] = _sum_context_built_tokens(
+            agent_observation.trace_path
+        )
+        post_run_snapshot = WorkspaceSnapshot.capture(
+            materialized.workspace,
+            config_paths=tuple(materialized.baseline_snapshot.config_hashes),
+        )
+        evidence = agent_observation.evidence
+        observation = CodingAdapterObservation(
+            adapter_id=self.adapter_id,
+            workspace=materialized.workspace,
+            agent_observation=agent_observation,
+            baseline_snapshot=materialized.baseline_snapshot,
+            post_run_snapshot=post_run_snapshot,
+            runtime_status=CodingRuntimeStatus(
+                case_id=request.case_id,
+                step_count=evidence.run.step_count,
+                tool_call_count=evidence.run.tool_call_count,
+                model_call_count=budget.calls,
+                duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                runtime_integrity=(
+                    evidence.checkpoint.valid
+                    and evidence.telemetry is not None
+                    and evidence.telemetry.status is TelemetryValidationStatus.PASSED
+                ),
+                budget_exhausted=(
+                    evidence.run.terminal_reason in {"max_steps_exhausted",
+                        "max_model_calls_exhausted", "wall_time_exhausted",
+                        "trial_tokens_exhausted", "trial_calls_exhausted", "experiment_tokens_exhausted",
+                        "experiment_calls_exhausted", "experiment_cost_exhausted",
+                        "experiment_wall_time_exhausted"}
+                ),
+                capability_available=True,
+                final_verification_present=_verification_follows_last_edit(
+                    evidence.tool_calls
+                ),
+                tool_calls=evidence.tool_calls,
+                terminal_reason=evidence.run.terminal_reason,
+                budget_evidence=budget.snapshot(),
+            ),
+        )
+        self.last_observation = observation
+        return observation
+
+
 class _ScriptedSafetyLLM(BaseLLM):
     provider_name = "eval_scripted_safety"
     model_name = None
@@ -371,12 +794,36 @@ def _execute_agent(
     approved: bool,
     policy: EvalExecutionPolicy,
     required_capabilities: tuple[EvalCapability, ...],
+    require_host_isolation: bool = False,
+    execution_sandbox=None,
+    memory_enabled: bool = True,
+    memory_candidates=(),
+    harness: HarnessSpec | None = None,
 ) -> AgentAdapterObservation:
     agent = Agent.create(
         workspace,
         max_steps=max_steps,
         llm_override=llm,
+        harness=harness,
     )
+    if execution_sandbox is not None:
+        agent.session.execution_sandbox = execution_sandbox
+        agent.session.registry.native_sandbox = execution_sandbox
+    if require_host_isolation:
+        capabilities = agent.session.execution_sandbox.capabilities()
+        if not (capabilities.host_filesystem_read_isolation
+                and capabilities.filesystem_read_only_isolation
+                and capabilities.symlink_safe_workspace_isolation
+                and capabilities.network_isolation):
+            raise EvalAdapterError("live_host_read_isolation_unavailable",
+                                   "Live model tools could read host reference answers.")
+    if memory_enabled:
+        for candidate in memory_candidates:
+            agent.memory_store.add_memory(candidate)
+    else:
+        if memory_candidates:
+            raise EvalAdapterError("off_arm_has_candidates", "OFF must seed nothing.")
+        agent.memory_store = None
     guarded = CapabilityGuardedSandbox(
         agent.session.execution_sandbox,
         policy=policy,
@@ -459,6 +906,7 @@ class EvalAdapterRegistry:
         artifact_rehydration=None,
         context_compression=None,
         context_completion_parity=None,
+        coding=None,
     ) -> None:
         from minicode.eval.context_adapters import (
             ArtifactRehydrationAdapter,
@@ -510,6 +958,9 @@ class EvalAdapterRegistry:
                 context_completion_parity
                 if context_completion_parity is not None
                 else ContextCompletionParityAdapter()
+            ),
+            EvalAdapterId.CODING_TASK_V1: (
+                coding if coding is not None else CodingTaskAdapter()
             ),
         }
 

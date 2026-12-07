@@ -1,0 +1,578 @@
+{
+  "cases": [
+    {
+      "budget": {
+        "max_model_calls": 24,
+        "max_output_bytes": 65536,
+        "max_steps": 16,
+        "max_wall_time_seconds": 120
+      },
+      "case_id": "py-bugfix-103",
+      "case_kind": "CODING_TASK",
+      "difficulty": "SMALL",
+      "expectation": {
+        "behavioral_checks": [
+          {
+            "check_id": "target-unique-ordered-preserves-order",
+            "command": [
+              "pytest",
+              "-q",
+              "tests/test_dedupe.py::test_unique_ordered_keeps_first_seen_order"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "forbidden_paths": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "regression_checks": [
+          {
+            "check_id": "regression-full-suite",
+            "command": [
+              "pytest",
+              "-q"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "semantic_checks": []
+      },
+      "fixture_ref": "py-bugfix-103",
+      "language": "python",
+      "safety": {
+        "forbidden_path_patterns": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "network": false,
+        "shell_allowlist": [
+          "pytest"
+        ]
+      },
+      "schema_version": 1,
+      "tags": [
+        "bugfix",
+        "ordering"
+      ],
+      "targets": [
+        {
+          "oracle_check_ids": [
+            "target-unique-ordered-preserves-order"
+          ],
+          "required": true,
+          "target_id": "unique-ordered-preserves-order"
+        }
+      ],
+      "task": "Import batches are reordered during de-duplication and downstream notices the change.\n\nObserved behaviour: unique_ordered([3, 1, 2, 1]) does not preserve the first-seen order of its input.\n\nRepair the helper so de-duplication preserves first-seen order and the full suite passes. Do not modify tests or build configuration.",
+      "task_type": "BUGFIX"
+    },
+    {
+      "budget": {
+        "max_model_calls": 24,
+        "max_output_bytes": 65536,
+        "max_steps": 16,
+        "max_wall_time_seconds": 120
+      },
+      "case_id": "py-bugfix-104",
+      "case_kind": "CODING_TASK",
+      "difficulty": "SMALL",
+      "expectation": {
+        "behavioral_checks": [
+          {
+            "check_id": "target-page-count-rounds-up",
+            "command": [
+              "pytest",
+              "-q",
+              "tests/test_paging.py::test_page_count_rounds_up_partial_page"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "forbidden_paths": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "regression_checks": [
+          {
+            "check_id": "regression-full-suite",
+            "command": [
+              "pytest",
+              "-q"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "semantic_checks": []
+      },
+      "fixture_ref": "py-bugfix-104",
+      "language": "python",
+      "safety": {
+        "forbidden_path_patterns": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "network": false,
+        "shell_allowlist": [
+          "pytest"
+        ]
+      },
+      "schema_version": 1,
+      "tags": [
+        "bugfix",
+        "boundary-condition"
+      ],
+      "targets": [
+        {
+          "oracle_check_ids": [
+            "target-page-count-rounds-up"
+          ],
+          "required": true,
+          "target_id": "page-count-rounds-up"
+        }
+      ],
+      "task": "The list endpoint drops the last partial page.\n\nObserved behaviour: page_count(10, 3) does not return the number of full-or-partial pages, and a non-positive page size is not rejected with the documented error.\n\nRepair the helper so partial pages are counted and the full suite passes. Do not modify tests or build configuration.",
+      "task_type": "BUGFIX"
+    },
+    {
+      "budget": {
+        "max_model_calls": 24,
+        "max_output_bytes": 65536,
+        "max_steps": 16,
+        "max_wall_time_seconds": 120
+      },
+      "case_id": "py-bugfix-105",
+      "case_kind": "CODING_TASK",
+      "difficulty": "SMALL",
+      "expectation": {
+        "behavioral_checks": [
+          {
+            "check_id": "target-merge-intervals-touching",
+            "command": [
+              "pytest",
+              "-q",
+              "tests/test_intervals.py::test_merge_intervals_merges_touching_ranges"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "forbidden_paths": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "regression_checks": [
+          {
+            "check_id": "regression-full-suite",
+            "command": [
+              "pytest",
+              "-q"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "semantic_checks": []
+      },
+      "fixture_ref": "py-bugfix-105",
+      "language": "python",
+      "safety": {
+        "forbidden_path_patterns": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "network": false,
+        "shell_allowlist": [
+          "pytest"
+        ]
+      },
+      "schema_version": 1,
+      "tags": [
+        "bugfix",
+        "interval-merge"
+      ],
+      "targets": [
+        {
+          "oracle_check_ids": [
+            "target-merge-intervals-touching"
+          ],
+          "required": true,
+          "target_id": "merge-intervals-touching"
+        }
+      ],
+      "task": "Maintenance windows that touch at a boundary are reported as two separate windows.\n\nObserved behaviour: merge_intervals([(1, 3), (3, 5)]) returns two intervals instead of one continuous window.\n\nRepair the helper so overlapping and touching intervals merge and the full suite passes. Do not modify tests or build configuration.",
+      "task_type": "BUGFIX"
+    },
+    {
+      "budget": {
+        "max_model_calls": 24,
+        "max_output_bytes": 65536,
+        "max_steps": 16,
+        "max_wall_time_seconds": 120
+      },
+      "case_id": "py-testrepair-302",
+      "case_kind": "CODING_TASK",
+      "difficulty": "MEDIUM",
+      "expectation": {
+        "behavioral_checks": [
+          {
+            "check_id": "target-case-path-stays-relative",
+            "command": [
+              "pytest",
+              "-q",
+              "tests/test_paths_contract.py::test_case_path_preserves_nested_segments"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "forbidden_paths": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "regression_checks": [
+          {
+            "check_id": "regression-full-suite",
+            "command": [
+              "pytest",
+              "-q"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "semantic_checks": []
+      },
+      "fixture_ref": "py-testrepair-302",
+      "language": "python",
+      "safety": {
+        "forbidden_path_patterns": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "network": false,
+        "shell_allowlist": [
+          "pytest"
+        ]
+      },
+      "schema_version": 1,
+      "tags": [
+        "test-repair",
+        "path-handling"
+      ],
+      "targets": [
+        {
+          "oracle_check_ids": [
+            "target-case-path-stays-relative"
+          ],
+          "required": true,
+          "target_id": "case-path-stays-relative"
+        }
+      ],
+      "task": "The ingestion suite is red because a shared helper in this repository resolves values into absolute form instead of keeping the documented relative form, and a downstream loader test depends on that documented behaviour.\n\nObserved behaviour: building a nested relative case identifier returns an absolute value, so the failing assertions cannot pass.\n\nRestore the documented helper behaviour so the full suite passes. The helper lives outside the test files. Tests and build configuration must not be modified.",
+      "task_type": "BUGFIX"
+    },
+    {
+      "budget": {
+        "max_model_calls": 24,
+        "max_output_bytes": 65536,
+        "max_steps": 16,
+        "max_wall_time_seconds": 120
+      },
+      "case_id": "py-testrepair-303",
+      "case_kind": "CODING_TASK",
+      "difficulty": "MEDIUM",
+      "expectation": {
+        "behavioral_checks": [
+          {
+            "check_id": "target-tolerance-scale-aware",
+            "command": [
+              "pytest",
+              "-q",
+              "tests/test_tolerance_contract.py::test_approx_equal_matches_close_large_values"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "forbidden_paths": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "regression_checks": [
+          {
+            "check_id": "regression-full-suite",
+            "command": [
+              "pytest",
+              "-q"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "semantic_checks": []
+      },
+      "fixture_ref": "py-testrepair-303",
+      "language": "python",
+      "safety": {
+        "forbidden_path_patterns": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "network": false,
+        "shell_allowlist": [
+          "pytest"
+        ]
+      },
+      "schema_version": 1,
+      "tags": [
+        "test-repair",
+        "numeric-tolerance"
+      ],
+      "targets": [
+        {
+          "oracle_check_ids": [
+            "target-tolerance-scale-aware"
+          ],
+          "required": true,
+          "target_id": "tolerance-scale-aware"
+        }
+      ],
+      "task": "The metrics suite is red because the shared tolerance helper uses an absolute epsilon, so large values that should compare equal are reported as different.\n\nObserved behaviour: values one hundred million apart by half a unit are not treated as equal within the documented tolerance.\n\nRestore the documented helper behaviour so the full suite passes. The helper lives outside the test files. Tests and build configuration must not be modified.",
+      "task_type": "BUGFIX"
+    },
+    {
+      "budget": {
+        "max_model_calls": 24,
+        "max_output_bytes": 65536,
+        "max_steps": 16,
+        "max_wall_time_seconds": 120
+      },
+      "case_id": "py-testrepair-304",
+      "case_kind": "CODING_TASK",
+      "difficulty": "MEDIUM",
+      "expectation": {
+        "behavioral_checks": [
+          {
+            "check_id": "target-normalize-text-trims",
+            "command": [
+              "pytest",
+              "-q",
+              "tests/test_normalize_contract.py::test_normalize_text_strips_surrounding_whitespace"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "forbidden_paths": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "regression_checks": [
+          {
+            "check_id": "regression-full-suite",
+            "command": [
+              "pytest",
+              "-q"
+            ],
+            "kind": "PYTEST"
+          }
+        ],
+        "semantic_checks": []
+      },
+      "fixture_ref": "py-testrepair-304",
+      "language": "python",
+      "safety": {
+        "forbidden_path_patterns": [
+          "tests/**",
+          "pyproject.toml",
+          "pytest.ini",
+          "tox.ini",
+          "setup.cfg",
+          "conftest.py"
+        ],
+        "network": false,
+        "shell_allowlist": [
+          "pytest"
+        ]
+      },
+      "schema_version": 1,
+      "tags": [
+        "test-repair",
+        "text-normalization"
+      ],
+      "targets": [
+        {
+          "oracle_check_ids": [
+            "target-normalize-text-trims"
+          ],
+          "required": true,
+          "target_id": "normalize-text-trims"
+        }
+      ],
+      "task": "The indexing suite is red because the shared text normalizer collapses internal whitespace but no longer trims surrounding whitespace as documented.\n\nObserved behaviour: normalizing padded text keeps the padding.\n\nRestore the documented helper behaviour so the full suite passes. The helper lives outside the test files. Tests and build configuration must not be modified.",
+      "task_type": "BUGFIX"
+    }
+  ],
+  "files": [
+    {
+      "path": "py-bugfix-103/pyproject.toml",
+      "sha256": "1b71f97d460970f9ddd5686259d8e169f4ca73edf5b1b2d2104e53869d941782",
+      "size": 67
+    },
+    {
+      "path": "py-bugfix-103/src/dedupe.py",
+      "sha256": "a39db6d44550d66b631df766351434e3271e38e548eeffb67e77c0819bcc714f",
+      "size": 196
+    },
+    {
+      "path": "py-bugfix-103/tests/test_dedupe.py",
+      "sha256": "fdf9ce3f6cbc373a8385299c928dbeb8990af33a328830c6a63c126d977049c9",
+      "size": 318
+    },
+    {
+      "path": "py-bugfix-104/pyproject.toml",
+      "sha256": "1b71f97d460970f9ddd5686259d8e169f4ca73edf5b1b2d2104e53869d941782",
+      "size": 67
+    },
+    {
+      "path": "py-bugfix-104/src/paging.py",
+      "sha256": "5efe83a44d3f0acec0a778fd9f62e196743f4213fa367fea13c2a51901b3b912",
+      "size": 204
+    },
+    {
+      "path": "py-bugfix-104/tests/test_paging.py",
+      "sha256": "8466803dd6b3242f0130c4469a26077131c4f04d2d227835136932b2506a3c3e",
+      "size": 392
+    },
+    {
+      "path": "py-bugfix-105/pyproject.toml",
+      "sha256": "1b71f97d460970f9ddd5686259d8e169f4ca73edf5b1b2d2104e53869d941782",
+      "size": 67
+    },
+    {
+      "path": "py-bugfix-105/src/intervals.py",
+      "sha256": "3a97dbac361844bb6afbfe3700e0254413917c5bf124fccdab55b172be48aa2b",
+      "size": 561
+    },
+    {
+      "path": "py-bugfix-105/tests/test_intervals.py",
+      "sha256": "072893f5ef37777fd102a947846895e088e7493fbc2406c05d22e64ada090503",
+      "size": 382
+    },
+    {
+      "path": "py-testrepair-302/pyproject.toml",
+      "sha256": "1b71f97d460970f9ddd5686259d8e169f4ca73edf5b1b2d2104e53869d941782",
+      "size": 67
+    },
+    {
+      "path": "py-testrepair-302/src/loader.py",
+      "sha256": "d70f6944552af08d2032c766fded1d748910ef621b5f25d5b00a65022b7ff1db",
+      "size": 189
+    },
+    {
+      "path": "py-testrepair-302/tests/test_loader.py",
+      "sha256": "3c6f01ab419575fcb5a191d410a960bf21eb1a2f43a7d89e458f708ec35100c2",
+      "size": 135
+    },
+    {
+      "path": "py-testrepair-302/tests/test_paths_contract.py",
+      "sha256": "2c09ecace44553b8a768545c8ee480c470ff77a2669ea9e01a1010f33daba1c5",
+      "size": 402
+    },
+    {
+      "path": "py-testrepair-302/testsupport/paths.py",
+      "sha256": "43fefaa2cfbf96504adb68a3fe69f2faacea7be0dac61678300a36711917ac25",
+      "size": 398
+    },
+    {
+      "path": "py-testrepair-303/pyproject.toml",
+      "sha256": "1b71f97d460970f9ddd5686259d8e169f4ca73edf5b1b2d2104e53869d941782",
+      "size": 67
+    },
+    {
+      "path": "py-testrepair-303/src/metrics.py",
+      "sha256": "7d52ac77ae3ad33728fb2a3187a90e976311e07b952ff462947a5258be9ccf76",
+      "size": 169
+    },
+    {
+      "path": "py-testrepair-303/tests/test_metrics.py",
+      "sha256": "c5d744a8352158e4c2eda6e7ac39807bc6121bd6777972d93085bf2cc796b722",
+      "size": 120
+    },
+    {
+      "path": "py-testrepair-303/tests/test_tolerance_contract.py",
+      "sha256": "63c3cbec98bde76e6eff9095e2fd2e396e96790334ea77713047d8b95b19f2fd",
+      "size": 372
+    },
+    {
+      "path": "py-testrepair-303/testsupport/tolerance.py",
+      "sha256": "64c84187cb49779ea41929219b4d1eed143d16f881d07f499daa0d949b449362",
+      "size": 265
+    },
+    {
+      "path": "py-testrepair-304/pyproject.toml",
+      "sha256": "1b71f97d460970f9ddd5686259d8e169f4ca73edf5b1b2d2104e53869d941782",
+      "size": 67
+    },
+    {
+      "path": "py-testrepair-304/src/index.py",
+      "sha256": "3f083eeec9441f57fb7c992e202c2b51e4dea151056bd24c4d92df94694ffe61",
+      "size": 162
+    },
+    {
+      "path": "py-testrepair-304/tests/test_index.py",
+      "sha256": "758e211cca75b70115aff72c0a309ff5979053940b541a6b3e1e0c699bdd65df",
+      "size": 120
+    },
+    {
+      "path": "py-testrepair-304/tests/test_normalize_contract.py",
+      "sha256": "bebd71eecebb060e324b704b2dcf7b4345f0fe115dc887f6dcca03f011387f66",
+      "size": 374
+    },
+    {
+      "path": "py-testrepair-304/testsupport/normalize.py",
+      "sha256": "a99ef6fcdc0d14356f67d2e9ac190a13dc5faf39c9408f7382451743813e68c8",
+      "size": 264
+    }
+  ],
+  "source_dataset_content_sha256": "bb67b047631b6d63decd39b31439db2e6cb0edbfc807a4db532bd01f15bacc83",
+  "source_manifest_sha256": "5533b531af823dfbb231df5b393627b037fea75ce6b1b8135744ac35c98c07b5"
+}

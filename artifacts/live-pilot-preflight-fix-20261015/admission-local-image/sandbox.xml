@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="0" tests="18" time="14.737" timestamp="2026-10-15T23:00:28.421723+08:00" hostname="sunliangdeMacBook-Pro.local"><testcase classname="tests.test_container_sandbox" name="test_existing_backend_reproduces_host_read_risk_with_synthetic_file" time="0.035" /><testcase classname="tests.test_container_sandbox" name="test_pinned_image_required" time="0.000" /><testcase classname="tests.test_container_sandbox" name="test_python_shell_secrets_network_and_normal_pytest" time="1.357" /><testcase classname="tests.test_container_sandbox" name="test_symlinks_are_rejected_before_execution[../mock-host-secret]" time="0.019" /><testcase classname="tests.test_container_sandbox" name="test_symlinks_are_rejected_before_execution[/etc/passwd]" time="0.024" /><testcase classname="tests.test_container_sandbox" name="test_timeout_kills_container_and_children" time="0.439" /><testcase classname="tests.test_container_sandbox" name="test_container_cannot_modify_host_workspace" time="0.660" /><testcase classname="tests.test_container_sandbox" name="test_all_native_tools_stay_in_container_and_normal_patch_succeeds" time="1.813" /><testcase classname="tests.test_container_sandbox" name="test_registry_routes_read_only_tools_into_isolated_worker" time="0.001" /><testcase classname="tests.test_container_sandbox" name="test_normal_coding_task_preserves_checkpoint_and_ledger" time="0.021"><failure message="AssertionError: pilot_preflight_full_dataset_or_paid_transport_forbidden">sandbox = &lt;minicode.execution.container.ContainerSandbox object at 0x108a14f50&gt;
+
+    def test_normal_coding_task_preserves_checkpoint_and_ledger(sandbox):
+        from minicode.eval.adapters import CodingTaskAdapter
+        from test_eval_phase25_runtime import execute
+        from minicode.eval.coding_contracts import CodingTrialVerdict
+        from minicode.runtime.tool_ledger import ToolCallStatus
+&gt;       status,verdict,trace=execute(adapter=CodingTaskAdapter(execution_sandbox=sandbox))
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_container_sandbox.py:150: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_eval_phase25_runtime.py:23: in execute
+    dataset = load_eval_dataset(MANIFEST)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (PosixPath('/Users/sunliang/Documents/Playground/MiniCode/evals/datasets/coding-task-v2/manifest.json'),)
+kwargs = {}
+
+    def forbidden(*args, **kwargs):
+&gt;       raise AssertionError('pilot_preflight_full_dataset_or_paid_transport_forbidden')
+E       AssertionError: pilot_preflight_full_dataset_or_paid_transport_forbidden
+
+minicode/eval/pilot_test_guard.py:15: AssertionError</failure></testcase><testcase classname="tests.test_container_sandbox" name="test_uncertain_container_cleanup_retains_unknown_effect" time="0.017"><failure message="AssertionError: pilot_preflight_full_dataset_or_paid_transport_forbidden">sandbox = &lt;minicode.execution.container.ContainerSandbox object at 0x108a3f110&gt;
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x108a3da00&gt;
+
+    def test_uncertain_container_cleanup_retains_unknown_effect(sandbox,monkeypatch):
+        from minicode.agent.loop import Agent
+        from minicode.eval.adapters import CodingTaskAdapter
+        from minicode.execution.container import SandboxEffectUnknown
+        from minicode.runtime.tool_ledger import ToolCallStatus,RecoveryState
+        from test_eval_phase25_runtime import execute
+        agents=[]
+        original_create=Agent.create.__func__
+        def capture(cls,*args,**kwargs):
+            agent=original_create(cls,*args,**kwargs); agents.append(agent); return agent
+        monkeypatch.setattr(Agent,'create',classmethod(capture))
+        original_copy=sandbox._copy_patch_result
+        def uncertain(payload,*args):
+            original_copy(payload,*args)
+            if payload['tool']=='apply_patch' and not payload['arguments'].get('dry_run',True):
+                raise SandboxEffectUnknown('synthetic_copyback_unknown')
+        monkeypatch.setattr(sandbox,'_copy_patch_result',uncertain)
+        with pytest.raises(SandboxEffectUnknown):
+&gt;           execute(adapter=CodingTaskAdapter(execution_sandbox=sandbox))
+
+tests/test_container_sandbox.py:175: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_eval_phase25_runtime.py:23: in execute
+    dataset = load_eval_dataset(MANIFEST)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+args = (PosixPath('/Users/sunliang/Documents/Playground/MiniCode/evals/datasets/coding-task-v2/manifest.json'),)
+kwargs = {}
+
+    def forbidden(*args, **kwargs):
+&gt;       raise AssertionError('pilot_preflight_full_dataset_or_paid_transport_forbidden')
+E       AssertionError: pilot_preflight_full_dataset_or_paid_transport_forbidden
+
+minicode/eval/pilot_test_guard.py:15: AssertionError</failure></testcase><testcase classname="tests.test_container_sandbox" name="test_image_does_not_ship_candidate_memory_or_offline_provider" time="0.692" /><testcase classname="tests.test_container_sandbox" name="test_container_wall_timer_survives_host_controller_crash" time="2.829" /><testcase classname="tests.test_pilot_validation_boundary" name="test_validation_live_payload_does_not_include_reference_plan" time="0.614" /><testcase classname="tests.test_pilot_validation_boundary" name="test_validation_oracle_is_independent_and_host_secrets_are_isolated" time="3.344" /><testcase classname="tests.test_pilot_validation_boundary" name="test_all_validation_cases_materialize_without_reference_or_held_out_reads" time="2.786" /><testcase classname="tests.test_pilot_validation_boundary" name="test_regular_ci_retains_full_regression_and_both_frozen_gates" time="0.001" /><testcase classname="tests.test_pilot_validation_boundary" name="test_pilot_view_tampering_fails_closed" time="0.001" /></testsuite></testsuites>

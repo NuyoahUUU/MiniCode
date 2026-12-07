@@ -1,0 +1,121 @@
+{
+  "LIVE_PILOT_READY": "NOT_READY",
+  "checks": {
+    "HOST_FILESYSTEM_ISOLATED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/sandbox.xml",
+      "test_count": 18,
+      "skipped": 0
+    },
+    "PROVIDER_SECRETS_ISOLATED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/sandbox.xml",
+      "test_count": 18,
+      "skipped": 0
+    },
+    "NETWORK_POLICY_ENFORCED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/sandbox.xml",
+      "test_count": 18,
+      "skipped": 0
+    },
+    "MODEL_CALL_LIMIT_ENFORCED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/budget.xml",
+      "test_count": 63,
+      "skipped": 0
+    },
+    "TOKEN_BUDGET_ENFORCED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "Provider 请求输入上界尚未核定"
+    },
+    "TOKEN_BUDGET_MECHANISM_VERIFIED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/budget.xml",
+      "test_count": 63,
+      "skipped": 0
+    },
+    "EXPERIMENT_BUDGET_ENFORCED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/budget.xml",
+      "test_count": 63,
+      "skipped": 0
+    },
+    "COST_LIMIT_CONFIGURED": {
+      "status": "FAIL",
+      "evidence": "complete_supported_price_snapshot_required"
+    },
+    "OFFLINE_PLAN_NOT_EXPOSED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/isolation.xml",
+      "test_count": 70,
+      "skipped": 0
+    },
+    "INDEPENDENT_ORACLE_VERIFIED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/sandbox.xml",
+      "test_count": 18,
+      "skipped": 0
+    },
+    "EXPERIMENT_ARMS_ISOLATED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/isolation.xml",
+      "test_count": 70,
+      "skipped": 0
+    },
+    "LEDGER_RECOVERY_VERIFIED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/budget.xml",
+      "test_count": 63,
+      "skipped": 0
+    },
+    "PILOT_REGRESSION_PASSED": {
+      "status": "PASS",
+      "evidence": "本次固定专项检查集；完整 CI 单独执行"
+    },
+    "VALIDATION_INPUTS_VERIFIED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/isolation.xml",
+      "test_count": 70,
+      "skipped": 0
+    },
+    "PROVIDER_SPENDING_CAP_VERIFIED": {
+      "status": "NOT_APPLICABLE",
+      "evidence": "本配置仅要求本地保守费用准入，不声称绝对账单硬上限"
+    },
+    "PROVIDER_PARAMETERS_CONFIGURED": {
+      "status": "FAIL",
+      "evidence": "provider_model_missing_or_invalid"
+    },
+    "PROVIDER_USAGE_VERIFIED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "provider_usage_contract_missing"
+    },
+    "CI_REGRESSION_PASSED": {
+      "status": "NOT_RUN",
+      "evidence": "完整回归属于常规 CI；Pilot 不执行 HELD_OUT_TEST"
+    },
+    "PILOT_AUTHORIZED": {
+      "status": "FAIL",
+      "evidence": "显式付费授权开关"
+    }
+  },
+  "CODE_PREFLIGHT": "PASS",
+  "blockers": [
+    "TOKEN_BUDGET_ENFORCED",
+    "COST_LIMIT_CONFIGURED",
+    "PROVIDER_PARAMETERS_CONFIGURED",
+    "PROVIDER_USAGE_VERIFIED",
+    "PILOT_AUTHORIZED"
+  ],
+  "authorized": false,
+  "paid_requests_sent": 0,
+  "billed_cost_guaranteed": false,
+  "evidence_binding": {
+    "config_sha256": "cd2fdd110451ed61f86b8bd8fa889a070de4752bead37ac37043c059ed325529",
+    "source_sha256": "3f5ce5bdf211ef62cf768e5cf5a2d3efc83f05a2e3f32685f614c1c5d0c20132",
+    "validation_view_sha256": "ac721ac4cea02f886df60b1c07e43d470b023e113d1d056fa61cdd6c1047420b",
+    "scope": "VALIDATION_ONLY_NO_REFERENCE_PLANS",
+    "legacy_include_ci_requested": false
+  }
+}

@@ -50,6 +50,8 @@ class ExecutionBackendCapabilities:
     filesystem_read_only_isolation: bool
     writable_overlay: bool
     symlink_safe_workspace_isolation: bool
+    # Separate from write protection: can a tool read host files outside its fixture?
+    host_filesystem_read_isolation: bool = False
 
 
 @dataclass(frozen=True)

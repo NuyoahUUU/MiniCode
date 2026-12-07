@@ -1,0 +1,14 @@
+Cases: PASSED=18 FAILED=0 ERROR=0 SKIPPED=0
+Telemetry: PASSED=0 FAILED=0 SKIPPED=0 NOT_AVAILABLE=18 NOT_APPLICABLE=0
+Metrics: memory-extraction@1.0.0 kind=MEMORY_EXTRACTION
+Metrics: memory-retrieval@1.0.0 kind=MEMORY_RETRIEVAL
+Metrics: memory-downstream@1.0.0 kind=MEMORY_DOWNSTREAM
+Evaluation boundary: DETERMINISTIC_CONTRACT
+Live provider boundary: LIVE_PROVIDER_NOT_EVALUATED
+Metric capability classes: CURRENT_RUNTIME_CAPABILITY=13 HARNESS_COUNTERFACTUAL=8 OBSERVATIONAL_GAP=0 LIVE_PROVIDER_ONLY=2
+Metric observation origins: RUNTIME_OBSERVED=13 HARNESS_COUNTERFACTUAL=8 NOT_OBSERVED=2
+Skill metrics: NOT_AVAILABLE
+Report ID: evalrpt_529f6787df26f6c3
+Generation ID: evalgen_1b2b7bbb50ac4b08812f6c6c9066b998
+Report semantic hash: 529f6787df26f6c305537d9656554be0dfc97315c238ab2388d677b0ab87a924
+Report: /Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-config-audit-20261015/memory/report.json

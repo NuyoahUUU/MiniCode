@@ -199,6 +199,15 @@ class MemoryDownstreamRuntimeCohortEvidence(_EvidenceModel):
     selected_logical_ids: tuple[str, ...] = ()
     injected_logical_ids: tuple[str, ...] = ()
     model_request_memory_section_present: bool
+    # A selected Memory can fail to reach the request in two different ways: the
+    # Context Budget clipped the MEMORY section, or the section never made it
+    # into the request. They need different fixes, so the report keeps them
+    # apart instead of collapsing both into "not injected".
+    truncated_logical_ids: tuple[str, ...] = ()
+    not_injected_logical_ids: tuple[str, ...] = ()
+    memory_section_truncated: bool = False
+    memory_section_dropped: bool = False
+    memory_tokens: int = 0
 
 
 class MemoryDownstreamRuntimeEvalEvidence(_EvidenceModel):

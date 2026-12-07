@@ -119,8 +119,7 @@ class ToolRegistry:
                     "error_code": reason,
                 },
             )
-        return tool.invoke(
-            ToolContext(
+        context = ToolContext(
                 workspace=workspace,
                 policy=policy,
                 active_skill=active_skill,
@@ -130,9 +129,11 @@ class ToolRegistry:
                 session_id=session_id,
                 run_id=run_id,
                 tool_call_id=tool_call_id,
-            ),
-            normalized_call.arguments,
-        )
+            )
+        native_sandbox = getattr(self, "native_sandbox", None)
+        if native_sandbox is not None and not tool.is_executable:
+            return native_sandbox.invoke_tool(context, normalized_call)
+        return tool.invoke(context, normalized_call.arguments)
 
     def normalize_call(self, tool_call: ToolCall) -> ToolCall:
         try:

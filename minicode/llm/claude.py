@@ -1,6 +1,9 @@
 """OpenAI-compatible, non-streaming Claude adapter for MiniCode."""
 from __future__ import annotations
 
+from minicode.runtime.model_resources import resource_attempt, observe_model_usage, mark_model_failure
+from minicode.runtime.budget import attempt_timeout, record_response, BudgetExhausted, current_budget
+
 import json
 import socket
 import urllib.error
@@ -25,6 +28,7 @@ from minicode.llm.base import (
 )
 from minicode.llm.config import LLMSettings
 from minicode.context.models import ModelRequest, ModelRole
+from minicode.harness.spec import LLMPolicy
 from minicode.prompts.provider import BaseSystemPromptProvider
 from minicode.memory.models import MemoryAnalysis
 
@@ -44,14 +48,32 @@ class ClaudeAdapter(BaseLLM):
         self,
         settings: LLMSettings,
         *,
+        llm_policy: LLMPolicy | None = None,
         transport: Callable[[str, dict[str, Any], dict[str, str], float], dict[str, Any]] | None = None,
         stream_transport: Callable[[str, dict[str, Any], dict[str, str], float], Iterable[str | bytes]] | None = None,
     ) -> None:
         self.settings = settings
+        self.llm_policy = llm_policy or LLMPolicy()
         self.provider_name = "claude"
         self.model_name = settings.model or "claude-opus-5"
         self._transport = transport or self._post_json
         self._stream_transport = stream_transport or self._post_sse
+
+    def _effective_max_tokens(self) -> int:
+        if self.llm_policy.executor_max_tokens is not None:
+            return self.llm_policy.executor_max_tokens
+        return self.settings.max_tokens
+
+    def _effective_max_retries(self) -> int:
+        if self.llm_policy.max_retries is not None:
+            return self.llm_policy.max_retries
+        return self.settings.max_retries
+
+    def _apply_sampling_params(self, payload: dict[str, Any]) -> None:
+        if self.llm_policy.temperature is not None:
+            payload["temperature"] = self.llm_policy.temperature
+        if self.llm_policy.top_p is not None:
+            payload["top_p"] = self.llm_policy.top_p
 
     def classify_intent(self, task: str) -> str:
         payload: dict[str, Any] = {
@@ -73,9 +95,13 @@ class ClaudeAdapter(BaseLLM):
                 },
                 {"role": "user", "content": task},
             ],
-            "max_tokens": min(self.settings.max_tokens, 64),
+            "max_tokens": min(
+                self._effective_max_tokens(),
+                self.llm_policy.intent_max_tokens,
+            ),
             "stream": False,
         }
+        self._apply_sampling_params(payload)
         try:
             return parse_intent_classification(self._request_with_retries(payload))
         except LLMInvalidResponseError as exc:
@@ -102,9 +128,13 @@ class ClaudeAdapter(BaseLLM):
                     ),
                 },
             ],
-            "max_tokens": min(self.settings.max_tokens, 768),
+            "max_tokens": min(
+                self._effective_max_tokens(),
+                self.llm_policy.memory_analysis_max_tokens,
+            ),
             "stream": False,
         }
+        self._apply_sampling_params(payload)
         try:
             return parse_memory_analysis(self._request_with_retries(payload))
         except LLMInvalidResponseError as exc:
@@ -150,9 +180,17 @@ class ClaudeAdapter(BaseLLM):
                     ),
                 },
             ],
-            "max_tokens": min(self.settings.max_tokens, 256),  # 增加到 256（可能需要更多思考）
+            "max_tokens": min(
+                self._effective_max_tokens(),
+                (
+                    self.llm_policy.skill_selection_max_tokens
+                    if self.llm_policy.skill_selection_max_tokens is not None
+                    else 256
+                ),
+            ),  # 增加到 256（可能需要更多思考）
             "stream": False,
         }
+        self._apply_sampling_params(payload)
         try:
             data = self._request_with_retries(payload)
         except LLMInvalidResponseError as exc:
@@ -217,9 +255,10 @@ class ClaudeAdapter(BaseLLM):
                     "content": request.user_prompt,
                 },
             ],
-            "max_tokens": self.settings.max_tokens,
+            "max_tokens": self._effective_max_tokens(),
             "stream": False,
         }
+        self._apply_sampling_params(payload)
         if openai_tools:
             payload["tools"] = openai_tools
             payload["tool_choice"] = "auto"
@@ -247,26 +286,33 @@ class ClaudeAdapter(BaseLLM):
 
     def _request_with_retries(self, payload: dict[str, Any]) -> dict[str, Any]:
         """带重试的请求"""
-        attempts = self.settings.max_retries + 1
+        attempts = self._effective_max_retries() + 1
         last_error: LLMTransientError | None = None
         for attempt in range(attempts):
-            try:
-                return self._transport(
-                    self._chat_url(),
-                    payload,
-                    self._headers(),
-                    self.settings.timeout_seconds,
-                )
-            except LLMTransientError as exc:
-                last_error = exc
-                if attempt + 1 >= attempts:
-                    break
-            except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
-                last_error = LLMTransientError(
-                    self._redact(f"Claude request failed temporarily: {exc}")
-                )
-                if attempt + 1 >= attempts:
-                    break
+            with resource_attempt(payload, self.settings.provider, self.settings.model):
+                timeout = attempt_timeout(self.settings.timeout_seconds)
+                try:
+                    data = self._transport(
+                        self._chat_url(),
+                        payload,
+                        self._headers(),
+                        timeout,
+                    )
+                    return record_response(data)
+                except BudgetExhausted:
+                    raise
+                except LLMTransientError as exc:
+                    mark_model_failure()
+                    last_error = exc
+                    if attempt + 1 >= attempts:
+                        break
+                except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
+                    mark_model_failure()
+                    last_error = LLMTransientError(
+                        self._redact(f"Claude request failed temporarily: {exc}")
+                    )
+                    if attempt + 1 >= attempts:
+                        break
         raise last_error or LLMAdapterError("Claude request failed.")
 
     def _request_stream_with_retries(
@@ -276,29 +322,36 @@ class ClaudeAdapter(BaseLLM):
         on_text_delta: TextDeltaCallback,
     ) -> LLMResponse:
         """带重试的流式请求"""
-        attempts = self.settings.max_retries + 1
+        attempts = self._effective_max_retries() + 1
         last_error: LLMTransientError | None = None
         for attempt in range(attempts):
-            try:
-                lines = self._stream_transport(
-                    self._chat_url(),
-                    payload,
-                    self._headers(),
-                    self.settings.timeout_seconds,
-                )
-                return self._parse_stream(lines, tools, on_text_delta)
-            except LLMPartialStreamError:
-                raise
-            except LLMTransientError as exc:
-                last_error = exc
-                if attempt + 1 >= attempts:
-                    break
-            except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
-                last_error = LLMTransientError(
-                    self._redact(f"Claude stream failed temporarily: {exc}")
-                )
-                if attempt + 1 >= attempts:
-                    break
+            with resource_attempt(payload, self.settings.provider, self.settings.model):
+                timeout = attempt_timeout(self.settings.timeout_seconds)
+                try:
+                    lines = self._stream_transport(
+                        self._chat_url(),
+                        payload,
+                        self._headers(),
+                        timeout,
+                    )
+                    response = self._parse_stream(lines, tools, on_text_delta)
+                    if current_budget() is not None:
+                        current_budget().check()
+                    return response
+                except LLMPartialStreamError:
+                    raise
+                except LLMTransientError as exc:
+                    mark_model_failure()
+                    last_error = exc
+                    if attempt + 1 >= attempts:
+                        break
+                except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
+                    mark_model_failure()
+                    last_error = LLMTransientError(
+                        self._redact(f"Claude stream failed temporarily: {exc}")
+                    )
+                    if attempt + 1 >= attempts:
+                        break
         raise last_error or LLMAdapterError("Claude stream failed.")
 
     def _parse_stream(

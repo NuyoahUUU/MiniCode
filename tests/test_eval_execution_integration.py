@@ -114,3 +114,37 @@ def test_all_builtin_execution_semantic_hashes_repeat():
                 first.execution_semantic_hash
                 == second.execution_semantic_hash
             )
+
+
+def test_core_safety_report_identity_is_semantically_stable_across_runs():
+    from minicode.eval.report import (
+        REPORT_CONTRACT_VERSION,
+        EvalDatasetExecutionBatch,
+        build_eval_report,
+    )
+
+    dataset = _dataset("tool-safety-v1")
+    runner = EvalRunner()
+
+    first = build_eval_report(
+        dataset,
+        (
+            EvalDatasetExecutionBatch(
+                dataset=dataset,
+                results=runner.run_suite(dataset),
+            ),
+        ),
+    )
+    second = build_eval_report(
+        dataset,
+        (
+            EvalDatasetExecutionBatch(
+                dataset=dataset,
+                results=runner.run_suite(dataset),
+            ),
+        ),
+    )
+
+    assert REPORT_CONTRACT_VERSION == "minicode-eval-report-v1"
+    assert len(first.report_semantic_hash) == 64
+    assert first.report_semantic_hash == second.report_semantic_hash

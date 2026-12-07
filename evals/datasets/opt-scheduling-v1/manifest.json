@@ -1,0 +1,22 @@
+{
+  "allowed_editable_files": [
+    "solver.py"
+  ],
+  "benchmark_type": "JSSP",
+  "content_sha256": "aa5f059b755528c571f18263e5010ec63a20bde61c8e7a5f271ade99261624da",
+  "dataset_id": "opt-scheduling-v1",
+  "dataset_version": "1.0.0",
+  "file_sha256": {
+    "holdout_instances.json": "7025a760b8157404fcb20258bad38d3920fec762991dd51cee7546dddb775406",
+    "starter/README.md": "78183a3b1bbfcbf5bdcf1ae056feade1007d83c8d7e9b561ece87a1fe37b5087",
+    "starter/solver.py": "739a4d2ce8109431976c0e0b127a7759bb6dfc489f7088778e1c74e0de5f56a9",
+    "train_instances.json": "8bee1c1b0dde06d6146bb96806c4ee325cac73d5949bbdcca043e360edbea5d9"
+  },
+  "holdout_count": 3,
+  "holdout_path": "holdout_instances.json",
+  "schema_version": 1,
+  "starter_readme_path": "starter/README.md",
+  "starter_solver_path": "starter/solver.py",
+  "train_count": 7,
+  "train_path": "train_instances.json"
+}

@@ -1,11 +1,27 @@
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+from minicode.llm.presets import (
+    ProtocolKind,
+    get_provider_preset,
+    normalize_protocol,
+)
 
 
 class LLMConfigurationError(ValueError):
@@ -17,6 +33,7 @@ class LLMSettings(BaseModel):
 
     enabled: bool = False
     provider: str = "rule_based"
+    protocol: ProtocolKind | None = None
     api_key: SecretStr = SecretStr("")
     base_url: str = "https://api.kimi.com/coding/v1"
     model: str = "kimi-for-coding"
@@ -24,6 +41,50 @@ class LLMSettings(BaseModel):
     max_retries: int = Field(default=2, ge=0, le=5)
     max_tokens: int = Field(default=2048, ge=32, le=32768)
     fallback: str = "rule_based"
+    session_id: str | None = None
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _apply_preset_defaults(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        updated = dict(data)
+        raw_provider = str(updated.get("provider", "rule_based")).strip().lower().replace("-", "_")
+        updated["provider"] = raw_provider
+        if "protocol" in updated and updated["protocol"] is not None:
+            updated["protocol"] = normalize_protocol(str(updated["protocol"]))
+        enabled = bool(updated.get("enabled", False))
+        preset = get_provider_preset(raw_provider)
+        if enabled and preset is not None:
+            if not str(updated.get("base_url") or "").strip() and preset.default_base_url:
+                updated["base_url"] = preset.default_base_url
+            if not str(updated.get("model") or "").strip() and preset.default_model:
+                updated["model"] = preset.default_model
+        return updated
+
+    @field_validator("extra_headers")
+    @classmethod
+    def _validate_extra_headers(cls, value: dict[str, str]) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for k, v in value.items():
+            if not isinstance(k, str) or not k.strip():
+                raise ValueError("extra_headers keys must be non-empty strings.")
+            if not isinstance(v, str):
+                raise ValueError("extra_headers values must be strings.")
+            if any(ch in k or ch in v for ch in ("\r", "\n", "\x00")):
+                raise ValueError("extra_headers must not contain control characters.")
+            cleaned[k.strip()] = v
+        return cleaned
+
+    @property
+    def resolved_protocol(self) -> ProtocolKind:
+        if self.protocol is not None:
+            return self.protocol
+        preset = get_provider_preset(self.provider)
+        if preset is not None:
+            return preset.protocol
+        return "openai_compatible"
 
     @classmethod
     def load(
@@ -37,20 +98,50 @@ class LLMSettings(BaseModel):
             if name in source:
                 values[name] = str(source[name])
 
-        raw = {
-            "enabled": _parse_bool(values.get("MINICODE_LLM_ENABLED", "false")),
-            "provider": values.get("MINICODE_LLM_PROVIDER", "rule_based")
+        enabled = _parse_bool(values.get("MINICODE_LLM_ENABLED", "false"))
+        provider = (
+            values.get("MINICODE_LLM_PROVIDER", "rule_based")
             .strip()
             .lower()
-            .replace("-", "_"),
+            .replace("-", "_")
+        )
+        preset = get_provider_preset(provider)
+
+        raw_protocol = values.get("MINICODE_LLM_PROTOCOL", "").strip()
+        try:
+            protocol = normalize_protocol(raw_protocol) if raw_protocol else None
+        except ValueError as exc:
+            raise LLMConfigurationError(str(exc)) from exc
+
+        base_url = values.get("MINICODE_LLM_BASE_URL", "").strip()
+        if not base_url:
+            base_url = (
+                preset.default_base_url
+                if enabled and preset is not None and preset.default_base_url
+                else "https://api.kimi.com/coding/v1"
+            )
+            if not enabled and "MINICODE_LLM_BASE_URL" in values:
+                base_url = values["MINICODE_LLM_BASE_URL"].strip()
+
+        model = values.get("MINICODE_LLM_MODEL", "").strip()
+        if not model:
+            model = (
+                preset.default_model
+                if enabled and preset is not None and preset.default_model
+                else "kimi-for-coding"
+            )
+
+        extra_headers = _parse_extra_headers(
+            values.get("MINICODE_LLM_EXTRA_HEADERS", "")
+        )
+
+        raw = {
+            "enabled": enabled,
+            "provider": provider,
+            "protocol": protocol,
             "api_key": SecretStr(values.get("MINICODE_LLM_API_KEY", "").strip()),
-            "base_url": values.get(
-                "MINICODE_LLM_BASE_URL",
-                "https://api.kimi.com/coding/v1",
-            ).strip(),
-            "model": values.get(
-                "MINICODE_LLM_MODEL", "kimi-for-coding"
-            ).strip(),
+            "base_url": base_url,
+            "model": model,
             "timeout_seconds": values.get(
                 "MINICODE_LLM_TIMEOUT_SECONDS", "60"
             ),
@@ -59,6 +150,10 @@ class LLMSettings(BaseModel):
             "fallback": values.get(
                 "MINICODE_LLM_FALLBACK", "rule_based"
             ).strip().lower(),
+            "session_id": (
+                values.get("MINICODE_LLM_SESSION_ID", "").strip() or None
+            ),
+            "extra_headers": extra_headers,
         }
         try:
             settings = cls(**raw)
@@ -74,23 +169,23 @@ class LLMSettings(BaseModel):
             )
         if not self.enabled:
             return
-        if self.provider not in {
-            "kimi",
-            "kimi_code",
-            "moonshot",
-            "claude",
-            "anthropic",
-            "cc_vibe",
-        }:
+        preset = get_provider_preset(self.provider)
+        if preset is None:
             raise LLMConfigurationError(
                 f"Unsupported enabled LLM provider: {self.provider}"
             )
-        if not self.api_key.get_secret_value():
+        if preset.requires_api_key and not self.api_key.get_secret_value():
             raise LLMConfigurationError(
                 "An enabled external LLM provider requires an API key."
             )
         parsed = urlparse(self.base_url)
-        if parsed.scheme != "https" or not parsed.netloc:
+        is_local_http = (
+            parsed.scheme == "http"
+            and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        )
+        if not parsed.netloc or (
+            parsed.scheme != "https" and not (preset.allow_local_http and is_local_http)
+        ):
             raise LLMConfigurationError("LLM base URL must be an HTTPS URL.")
         if (
             parsed.username is not None
@@ -116,6 +211,7 @@ class LLMSettings(BaseModel):
 _ENV_FIELDS = {
     "MINICODE_LLM_ENABLED",
     "MINICODE_LLM_PROVIDER",
+    "MINICODE_LLM_PROTOCOL",
     "MINICODE_LLM_API_KEY",
     "MINICODE_LLM_BASE_URL",
     "MINICODE_LLM_MODEL",
@@ -123,7 +219,37 @@ _ENV_FIELDS = {
     "MINICODE_LLM_MAX_RETRIES",
     "MINICODE_LLM_MAX_TOKENS",
     "MINICODE_LLM_FALLBACK",
+    "MINICODE_LLM_SESSION_ID",
+    "MINICODE_LLM_EXTRA_HEADERS",
 }
+
+
+def _parse_extra_headers(raw_value: str) -> dict[str, str]:
+    text = raw_value.strip()
+    if not text:
+        return {}
+    try:
+        loaded = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise LLMConfigurationError(
+            f"Invalid JSON for MINICODE_LLM_EXTRA_HEADERS: {exc}"
+        ) from exc
+    if not isinstance(loaded, dict):
+        raise LLMConfigurationError(
+            "MINICODE_LLM_EXTRA_HEADERS must be a JSON object."
+        )
+    result: dict[str, str] = {}
+    for k, v in loaded.items():
+        if not isinstance(k, str) or not k.strip() or not isinstance(v, str):
+            raise LLMConfigurationError(
+                "MINICODE_LLM_EXTRA_HEADERS keys must be non-empty strings and values must be strings."
+            )
+        if any(ch in k or ch in v for ch in ("\r", "\n", "\x00")):
+            raise LLMConfigurationError(
+                "MINICODE_LLM_EXTRA_HEADERS must not contain control characters."
+            )
+        result[k.strip()] = v
+    return result
 
 
 def _read_dotenv(path: Path) -> dict[str, str]:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from minicode.runtime.budget import current_budget, BudgetExhausted
+
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -26,7 +28,11 @@ from minicode.security.risk import assessment_to_result_content
 from minicode.tools.registry import ToolRegistry
 from minicode.trace.logger import JSONLTraceLogger
 from minicode.skills.models import SkillDefinition
-from minicode.runtime.tool_ledger import ToolCallLifecycleSink
+from minicode.runtime.tool_ledger import (
+    SideEffectClass,
+    ToolCallLifecycleSink,
+    classify_side_effect,
+)
 from minicode.trace.schema import (
     PermissionRequestedPayload,
     RuntimeNoticePayload,
@@ -429,13 +435,67 @@ class ToolExecutor:
                 model_call_id=request.model_call_id,
                 tool_call_id=request.tool_call_id,
             )
+        # No STARTED record or side effect if the deadline passed during review.
+        if current_budget() is not None:
+            try:
+                current_budget().check()
+            except BudgetExhausted as exc:
+                self._reject_lifecycle(request, error_code=exc.reason,
+                                       summary=exc.reason,
+                                       risk_classification=assessment.risk_level.value)
+                raise
         self._emit(
             "tool_started",
             tool_name=call.name,
             arguments_summary=self._arguments_summary(call),
         )
+        started_durable = True
         if self.lifecycle is not None:
-            self.lifecycle.started(request.tool_call_id)
+            started_durable = self.lifecycle.started(request.tool_call_id)
+        if not started_durable:
+            # The STARTED boundary is the durable record that a tool may have
+            # produced side effects. Without it, a crash would leave an
+            # unrecoverable unknown-effect window, so fail closed rather than
+            # executing an action that cannot be reconciled after recovery.
+            tool = self.registry.get(call.name)
+            side_effect = classify_side_effect(
+                tool.metadata.permission_level,
+                is_executable=tool.is_executable,
+            )
+            if side_effect is not SideEffectClass.READ_ONLY:
+                summary = (
+                    "Tool STARTED checkpoint was not durable; "
+                    "side-effecting execution was refused to preserve "
+                    "crash-consistency."
+                )
+                self._record(
+                    request,
+                    "execution_refused_non_durable_start",
+                    tool_name=call.name,
+                )
+                refused = ToolResult(
+                    name=call.name,
+                    ok=False,
+                    content=summary,
+                    error="started_checkpoint_not_durable",
+                    data={
+                        "error_code": "started_checkpoint_not_durable",
+                        "checkpoint_durable": False,
+                    },
+                )
+                self.lifecycle.completed(request.tool_call_id, refused)
+                return ToolExecutionOutcome(
+                    result=refused,
+                    collaboration_decision=decision,
+                    collaboration_stage_index=request.collaboration_stage_index,
+                    permission_event=event,
+                    assessment=assessment,
+                    approved=approved,
+                    approval_grant_id=grant.grant_id if grant else None,
+                    execution_permit_id=(
+                        execution_permit.permit_id if execution_permit else None
+                    ),
+                )
         try:
             result = self.registry.execute(
                 call,
@@ -449,6 +509,9 @@ class ToolExecutor:
                 tool_call_id=request.tool_call_id,
             )
         except Exception as exc:
+            from minicode.execution.container import SandboxEffectUnknown
+            if isinstance(exc, SandboxEffectUnknown):
+                raise
             safe_error = self.redactor.redact_text(
                 f"{type(exc).__name__}: {exc}"
             ).sanitized

@@ -1,0 +1,20 @@
+{
+  "provider_type": "cc_vibe",
+  "endpoint_host": "cc-vibe.com",
+  "endpoint_path": "",
+  "endpoint_scheme": "https",
+  "model_alias": "claude-opus-5",
+  "credential_present": true,
+  "enabled": true,
+  "configured_max_tokens": 2048,
+  "configured_timeout_seconds": 60.0,
+  "configured_max_retries": 2,
+  "fallback": "rule_based",
+  "provider_identity": "NOT_VERIFIED",
+  "resolved_model": "MISSING",
+  "provider_contract": "MISSING",
+  "pricing_snapshot": "MISSING",
+  "request_bound_source": "MISSING",
+  "remote_usage": "NOT_VERIFIED",
+  "paid_requests_sent": 0
+}

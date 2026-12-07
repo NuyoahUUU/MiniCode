@@ -1,0 +1,9 @@
+{
+  "prior_task_count": 20,
+  "prior_valid_tasks": 20,
+  "prior_probe_count": 80,
+  "prior_probe_passed": 80,
+  "current_dataset_sha256": "bb67b047631b6d63decd39b31439db2e6cb0edbfc807a4db532bd01f15bacc83",
+  "prior_dataset_sha256": "bb67b047631b6d63decd39b31439db2e6cb0edbfc807a4db532bd01f15bacc83",
+  "dataset_matches": true
+}

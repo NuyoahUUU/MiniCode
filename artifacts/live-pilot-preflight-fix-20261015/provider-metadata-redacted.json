@@ -1,0 +1,25 @@
+{
+  "provider_type": "cc_vibe",
+  "endpoint_identifier": "cc-vibe.com",
+  "endpoint_path": "",
+  "model_alias": "claude-opus-5",
+  "adapter": "ClaudeAdapter / OpenAI-compatible Chat Completions",
+  "model_mapping": "NOT_VERIFIED",
+  "remote_parameter_support": "NOT_VERIFIED",
+  "wire_output_limit": "max_tokens",
+  "max_output_tokens_remote_support": "NOT_VERIFIED",
+  "usage_mapping": {
+    "input_tokens": "prompt_tokens",
+    "output_tokens": "completion_tokens",
+    "cached_tokens": "prompt_tokens_details.cached_tokens",
+    "reasoning_tokens": "completion_tokens_details.reasoning_tokens"
+  },
+  "token_bound_source": "MISSING",
+  "provider_contract": "MISSING",
+  "pricing_snapshot": "MISSING",
+  "configured_max_tokens": 2048,
+  "configured_timeout_seconds": 60.0,
+  "configured_max_retries": 2,
+  "configured_fallback": "rule_based",
+  "paid_requests_sent": 0
+}

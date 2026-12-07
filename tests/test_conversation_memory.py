@@ -185,6 +185,82 @@ def test_no_memory_mode_allows_reads_but_blocks_all_writes(tmp_path):
     assert readonly.store.list_memory()[0].use_count == 0
 
 
+def test_personal_memory_survives_a_query_with_no_shared_term(tmp_path):
+    """个人记忆是每轮的常驻上下文，不因查询无共享词而消失。
+
+    `你好` 与 `Prefer concise Chinese answers.` 没有共同词：按词法相关度过滤会
+    把这条偏好整体丢掉，而它恰恰决定回复的语言与风格。相关度只用于排序。
+    """
+    service = _service(tmp_path)
+    service.store.add_memory(_explicit_preference_candidate())
+
+    context = service.context_for("你好")
+
+    assert context.memory_ids
+    assert "Prefer concise Chinese answers." in context.text
+
+
+def test_topical_personal_memory_outranks_an_unrelated_one(tmp_path):
+    """有共享词的记忆排在前面：相关度仍然决定顺序，只是不再淘汰。"""
+    service = _service(tmp_path)
+    service.store.add_memory(_explicit_preference_candidate())
+    factual = service.store.add_memory(MemoryCandidate(
+        memory_type=MemoryType.USER_FACT,
+        title="Explicit user memory",
+        content="The user writes Python.",
+        tags=["explicit-memory"],
+        source_trace_id="conversation",
+        confidence=0.9,
+        importance=0.9,
+        semantic_key="fact:language-python",
+        scope="global",
+        status=MemoryStatus.APPROVED,
+        source_kind=MemorySourceKind.CONVERSATION_EXPLICIT,
+    ))
+
+    context = service.context_for("Python")
+    lines = [line for line in context.text.splitlines() if line.startswith("- ")]
+
+    assert context.memory_ids[0] == factual.id
+    assert "The user writes Python." in lines[0]
+
+
+def test_non_personal_memory_is_still_excluded_from_chat_context(tmp_path):
+    """放宽词法过滤不得顺带放开记忆类型边界。
+
+    工作流记忆属于仓库执行经验，不是个人上下文，必须继续排除在对话注入之外。
+    """
+    service = _service(tmp_path)
+    service.store.add_memory(MemoryCandidate(
+        memory_type=MemoryType.PROCEDURAL,
+        title="workflow",
+        content="Run focused tests before patching.",
+        tags=["workflow"],
+        source_trace_id="conversation",
+        confidence=0.9,
+        semantic_key="workflow:test",
+        scope="project:minicode",
+        status=MemoryStatus.APPROVED,
+    ))
+
+    context = service.context_for("Run focused tests")
+
+    assert context.memory_ids == ()
+    assert context.text == "Stored personal memory: none."
+
+
+def test_forgotten_personal_memory_stays_out_of_chat_context(tmp_path):
+    """放宽词法过滤不得让 Forget 失效。"""
+    service = _service(tmp_path)
+    record = service.store.add_memory(_explicit_preference_candidate())
+
+    service.forget_query(record.id)
+    context = service.context_for("你好")
+
+    assert context.memory_ids == ()
+    assert context.text == "Stored personal memory: none."
+
+
 @pytest.mark.parametrize(
     "fact",
     [

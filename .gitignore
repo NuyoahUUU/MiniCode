@@ -33,6 +33,8 @@ output/
 # Local-only project history and generated Eval output
 .local-archive/
 reports/
+evolve_reports/
+.workbuddy/
 
 # Coverage
 .coverage

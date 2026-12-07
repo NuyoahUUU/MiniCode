@@ -5,6 +5,7 @@ import pytest
 from minicode.eval import (
     ContextQualityBaseline,
     ContextQualityFailureCode,
+    EvalResultStatus,
     EvalRunner,
     MemoryQualityFailureCode,
     QualityStatus,
@@ -145,11 +146,12 @@ def test_memory_quality_assessment_tracks_governed_lifecycle():
     extraction = _dataset("memory-extraction-v1")
     retrieval = _dataset("memory-retrieval-v1")
     runner = EvalRunner()
+    retrieval_results = runner.run_suite(retrieval)
     baseline = assess_memory_quality(
         extraction,
         runner.run_suite(extraction),
         retrieval,
-        runner.run_suite(retrieval),
+        retrieval_results,
     )
 
     assert baseline.must_remember_recall.model_dump() == {
@@ -189,3 +191,20 @@ def test_quality_assessment_rejects_misaligned_or_wrong_kind_inputs():
         assess_context_quality(context, ())
     with pytest.raises(ValueError, match="Context compression dataset"):
         assess_context_quality(memory, ())
+
+
+def test_memory_quality_counts_trustworthy_retrieval_failure():
+    from unittest.mock import patch
+    from minicode.memory.scoring import MemoryScorer, TermMatchStrategy
+
+    extraction = _dataset("memory-extraction-v1")
+    retrieval = _dataset("memory-retrieval-v1")
+    runner = EvalRunner()
+    with patch("minicode.memory.scoring.MemoryScorer", side_effect=lambda **kw: MemoryScorer(**{**kw, "strategy": TermMatchStrategy.SUBSTRING})):
+        retrieval_results = runner.run_suite(retrieval)
+    quality = assess_memory_quality(extraction, runner.run_suite(extraction), retrieval, retrieval_results)
+    assert quality.quality_status is QualityStatus.FAIL
+    assert quality.retrieval_metrics.case_status.failed_count == 1
+    assert quality.retrieval_metrics.case_status.evaluable_case_count == 6
+    assert quality.retrieval_metrics.irrelevant_injection_rate.numerator == 2
+    assert quality.retrieval_metrics.irrelevant_injection_rate.denominator == 6

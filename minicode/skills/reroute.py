@@ -22,7 +22,13 @@ class SkillRerouteDecision:
 class SkillReroutePolicy:
     """Pure gate for the single safe runtime reroute trigger."""
 
+    def __init__(self, *, enabled: bool = True, max_attempts: int = 1) -> None:
+        self.enabled = enabled
+        self.max_attempts = max_attempts
+
     def decide(self, facts: SkillRerouteFacts) -> SkillRerouteDecision:
+        if not self.enabled:
+            return SkillRerouteDecision(False, "reroute_disabled")
         if facts.trigger != "no_progress_unchanged_observation":
             return SkillRerouteDecision(False, "unsupported_reroute_trigger")
         if facts.current_skill is None:
@@ -34,7 +40,7 @@ class SkillReroutePolicy:
             )
         if facts.permission_denied:
             return SkillRerouteDecision(False, "permission_denial_cannot_reroute")
-        if facts.reroute_attempts >= 1:
+        if facts.reroute_attempts >= self.max_attempts:
             return SkillRerouteDecision(False, "reroute_budget_exhausted")
         if facts.steps_remaining < 1:
             return SkillRerouteDecision(False, "no_steps_remaining")

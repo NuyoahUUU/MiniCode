@@ -37,6 +37,7 @@ from minicode.trace.validation import TelemetryContractValidator
 from minicode.agent.state import new_session_id
 from minicode.execution.sandbox import HardenedSubprocessSandbox
 from minicode.execution.gateway import AuthorizedExecutionGateway
+from minicode.harness.spec import HarnessSpec, default_harness
 from minicode.security.approval import ApprovalBroker
 from minicode.security.redaction import Redactor
 
@@ -75,6 +76,7 @@ class RuntimeSession:
     checkpoint_store: SQLiteCheckpointStore
     run_lease_manager: RunLeaseManager
     evidence_reader: RuntimeEvidenceReader = field(init=False)
+    harness: HarnessSpec = field(default_factory=default_harness)
 
     def __post_init__(self) -> None:
         recovery = RunRecoveryService(self.workspace, redactor=self.redactor)
@@ -117,9 +119,11 @@ class RuntimeSession:
         workspace: Path,
         *,
         llm_override: BaseLLM | None = None,
+        harness: HarnessSpec | None = None,
     ) -> "RuntimeSession":
         resolved_workspace = workspace.expanduser().resolve()
         resolved_workspace.mkdir(parents=True, exist_ok=True)
+        resolved_harness = harness if harness is not None else default_harness()
 
         redactor = Redactor()
         execution_sandbox = HardenedSubprocessSandbox(redactor)
@@ -163,11 +167,18 @@ class RuntimeSession:
             llm=(
                 llm_override
                 if llm_override is not None
-                else create_llm(llm_settings)
+                else create_llm(
+                    llm_settings,
+                    llm_policy=resolved_harness.llm,
+                    session_id=session_id,
+                )
             ),
             llm_settings=llm_settings,
             policy=SecurityPolicy(resolved_workspace),
-            context_builder=ContextBuilder(resolved_workspace),
+            context_builder=ContextBuilder(
+                resolved_workspace,
+                max_chars=resolved_harness.context.max_context_tokens * 4,
+            ),
             trace=trace,
             store=store,
             trace_persistence=store.trace_persistence,
@@ -176,10 +187,17 @@ class RuntimeSession:
             skill_registry=skill_registry,
             skill_router=SkillRouter(skill_registry),
             artifact_store=artifact_store,
-            context_compressor=ContextCompressor(artifact_store),
+            context_compressor=ContextCompressor(
+                artifact_store,
+                threshold_bytes=resolved_harness.context.compression_threshold_bytes,
+                max_observation_bytes=resolved_harness.context.max_observation_bytes,
+                observation_retention_ratio=resolved_harness.context.observation_retention_ratio,
+            ),
             memory_store=MemoryStore(store),
             memory_extractor=MemoryExtractor(),
-            collaboration_coordinator=CollaborationCoordinator(),
+            collaboration_coordinator=CollaborationCoordinator(
+                stage_tool_overrides=resolved_harness.control.stage_tool_overrides,
+            ),
             command_registry=SlashCommandRegistry(),
             hooks=HookManager.create(resolved_workspace),
             permission_broker=PermissionBroker(
@@ -192,6 +210,7 @@ class RuntimeSession:
             execution_gateway=execution_gateway,
             checkpoint_store=checkpoint_store,
             run_lease_manager=RunLeaseManager(resolved_workspace),
+            harness=resolved_harness,
         )
 
     def state(self) -> RuntimeSessionState:

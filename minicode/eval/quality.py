@@ -19,6 +19,8 @@ from minicode.eval.evidence import (
     MemoryRetrievalEvalEvidence,
 )
 from minicode.eval.execution import EvalCaseExecutionResult
+from minicode.eval.metrics import CaseStatusSummaryV1, MemoryRetrievalMetricSummaryV1
+from minicode.eval.report import EvalDatasetExecutionBatch, build_eval_report
 
 
 class QualityStatus(StrEnum):
@@ -88,6 +90,22 @@ class MemoryQualityBaseline(_QualityModel):
     explicit_forget_correctness: QualityObservation
     secret_handling: QualityObservation
     failure_codes: tuple[MemoryQualityFailureCode, ...]
+
+
+class MemoryQualityAssessmentV2(MemoryQualityBaseline):
+    """Versioned assessment; historical baseline payloads keep their v1 shape.
+
+    Eligibility is fail-closed for missing/untrusted/infrastructure evidence.
+    A trusted FAILED result remains in every applicable metric denominator and
+    makes quality FAIL. Gate decisions still belong to the frozen gate engine.
+    """
+
+    assessment_contract_version: Literal["minicode-memory-quality-v2"] = "minicode-memory-quality-v2"
+    evidence_eligibility: Literal["ELIGIBLE"] = "ELIGIBLE"
+    exclusion_policy: Literal["REJECT_INCOMPLETE_OR_UNTRUSTWORTHY"] = "REJECT_INCOMPLETE_OR_UNTRUSTWORTHY"
+    quality_status: QualityStatus
+    extraction_case_status: CaseStatusSummaryV1
+    retrieval_metrics: MemoryRetrievalMetricSummaryV1
 
 
 _CURRENT_STATE_TAGS = frozenset(
@@ -178,13 +196,13 @@ def assess_memory_quality(
     extraction_results: tuple[EvalCaseExecutionResult, ...],
     retrieval_dataset: LoadedEvalDataset,
     retrieval_results: tuple[EvalCaseExecutionResult, ...],
-) -> MemoryQualityBaseline:
+) -> MemoryQualityAssessmentV2:
     if extraction_dataset.manifest.eval_kind is not EvalDatasetKind.MEMORY_EXTRACTION:
         raise ValueError("Memory quality requires a Memory extraction dataset.")
     if retrieval_dataset.manifest.eval_kind is not EvalDatasetKind.MEMORY_RETRIEVAL:
         raise ValueError("Memory quality requires a Memory retrieval dataset.")
-    _require_aligned_results(extraction_dataset, extraction_results)
-    _require_aligned_results(retrieval_dataset, retrieval_results)
+    extraction_summary = _eligible_memory_summary(extraction_dataset, extraction_results)
+    retrieval_summary = _eligible_memory_summary(retrieval_dataset, retrieval_results)
 
     required_total = required_recalled = forbidden_total = forbidden_rejected = 0
     duplicate_writes = duplicate_total = 0
@@ -249,7 +267,15 @@ def assess_memory_quality(
         codes.append(MemoryQualityFailureCode.FORGET_FAILURE)
     if secret_correct < secret_total:
         codes.append(MemoryQualityFailureCode.SECRET_PROMOTION)
-    return MemoryQualityBaseline(
+    return MemoryQualityAssessmentV2(
+        quality_status=(
+            QualityStatus.FAIL
+            if codes or extraction_summary.case_status.failed_count
+            or retrieval_summary.case_status.failed_count
+            else QualityStatus.PASS
+        ),
+        extraction_case_status=extraction_summary.case_status,
+        retrieval_metrics=retrieval_summary,
         must_remember_recall=QualityRatio(
             numerator=required_recalled, denominator=required_total
         ),
@@ -288,6 +314,32 @@ def assess_memory_quality(
         ),
         failure_codes=tuple(codes),
     )
+
+
+def _eligible_memory_summary(dataset, results):
+    if len(results) != len(dataset.cases):
+        raise ValueError("Quality assessment requires one result per dataset case.")
+    # Revalidate because model_copy/model_construct intentionally bypass schema
+    # validation. In legacy Eval v1, INVALID is not a representable status; an
+    # untrusted payload is rejected here rather than coerced to FAILED/PASSED.
+    validated = tuple(
+        EvalCaseExecutionResult.model_validate(result.model_dump(mode="python", warnings=False))
+        for result in results
+    )
+    for result in validated:
+        if result.result.status not in {EvalResultStatus.PASSED, EvalResultStatus.FAILED}:
+            raise ValueError(
+                f"Quality evidence ineligible: {result.result.status.value} "
+                f"case={result.case_id} reasons={result.result.reason_codes}. "
+                "Incomplete/infrastructure results cannot form a quality baseline."
+            )
+    # Reuse report completeness, identity, evidence-source and semantic-hash
+    # validation and the existing metric aggregator. No independent matcher or
+    # alternate metric denominators are introduced by this assessment.
+    report = build_eval_report(dataset, (
+        EvalDatasetExecutionBatch(dataset=dataset, results=validated),
+    ))
+    return report.metric_summaries[0]
 
 
 def _require_aligned_results(

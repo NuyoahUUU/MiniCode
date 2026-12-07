@@ -274,12 +274,36 @@ class ConversationMemoryService:
         return converted if MemoryPromotionPolicy.allows_promotion(converted) else None
 
     def _rank(self, records: list[MemoryRecord], query: str) -> list[MemoryRecord]:
+        """Order personal memory for a conversation turn.
+
+        Lexical relevance leads but is not required. A personal preference or
+        fact is standing context for every turn: ``你好`` shares no query term
+        with ``Prefer concise Chinese answers.``, yet that preference still
+        governs how the reply is written. Requiring a lexical match would drop
+        every personal memory from ordinary conversation.
+
+        Records sharing a query term therefore rank ahead of records sharing
+        none, so a topical fact still wins a limited slot over an unrelated
+        one, and the ``MemoryScorer`` total orders within each group. Choosing
+        which active personal records stay visible is the caller's ``limit``,
+        not a lexical filter.
+
+        Unlike ``MemoryStore.search_memory``, this path is not a search for
+        relevant evidence. The caller already restricts it to ACTIVE personal
+        records (so Forget and Supersede still remove a record), and the
+        injected header states that current instructions win.
+        """
         scorer = MemoryScorer()
-        return sorted(
-            records,
-            key=lambda item: scorer.score(item, query, scope=self.project_scope).total,
+        scored = [
+            (scorer.score(item, query, scope=self.project_scope), item)
+            for item in records
+        ]
+        ranked = sorted(
+            scored,
+            key=lambda pair: (bool(pair[0].matched_terms), pair[0].total),
             reverse=True,
         )
+        return [item for _, item in ranked]
 
     def _category_types(self, category: MemoryCategory) -> set[MemoryType]:
         if category is MemoryCategory.PERSONAL:

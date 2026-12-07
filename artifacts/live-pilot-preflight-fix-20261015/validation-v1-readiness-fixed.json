@@ -1,0 +1,112 @@
+{
+  "LIVE_PILOT_READY": "NOT_READY",
+  "checks": {
+    "HOST_FILESYSTEM_ISOLATED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "未选择不可变的 Sandbox 镜像"
+    },
+    "PROVIDER_SECRETS_ISOLATED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "未选择不可变的 Sandbox 镜像"
+    },
+    "NETWORK_POLICY_ENFORCED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "未选择不可变的 Sandbox 镜像"
+    },
+    "MODEL_CALL_LIMIT_ENFORCED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/budget.xml",
+      "test_count": 63,
+      "skipped": 0
+    },
+    "TOKEN_BUDGET_ENFORCED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "本次证据失败或尚未核定；配置不能代替执行证据"
+    },
+    "TOKEN_BUDGET_MECHANISM_VERIFIED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/budget.xml",
+      "test_count": 63,
+      "skipped": 0
+    },
+    "EXPERIMENT_BUDGET_ENFORCED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/budget.xml",
+      "test_count": 63,
+      "skipped": 0
+    },
+    "COST_LIMIT_CONFIGURED": {
+      "status": "FAIL",
+      "evidence": "本次证据失败或尚未核定；配置不能代替执行证据"
+    },
+    "OFFLINE_PLAN_NOT_EXPOSED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/isolation.xml",
+      "test_count": 70,
+      "skipped": 0
+    },
+    "INDEPENDENT_ORACLE_VERIFIED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/sandbox.xml",
+      "test_count": 18,
+      "skipped": 0
+    },
+    "EXPERIMENT_ARMS_ISOLATED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/isolation.xml",
+      "test_count": 70,
+      "skipped": 0
+    },
+    "LEDGER_RECOVERY_VERIFIED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/budget.xml",
+      "test_count": 63,
+      "skipped": 0
+    },
+    "PILOT_REGRESSION_PASSED": {
+      "status": "PASS",
+      "evidence": "本次固定专项检查集；完整 CI 单独执行"
+    },
+    "VALIDATION_INPUTS_VERIFIED": {
+      "status": "PASS",
+      "evidence": "artifacts/live-pilot-preflight-fix-20261015/admission-final/isolation.xml",
+      "test_count": 70,
+      "skipped": 0
+    },
+    "PROVIDER_SPENDING_CAP_VERIFIED": {
+      "status": "NOT_APPLICABLE",
+      "evidence": "本配置仅要求本地保守费用准入，不声称绝对账单硬上限"
+    },
+    "PROVIDER_PARAMETERS_CONFIGURED": {
+      "status": "FAIL",
+      "evidence": "provider_model_missing_or_invalid"
+    },
+    "PROVIDER_USAGE_VERIFIED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "provider_usage_contract_missing"
+    },
+    "CI_REGRESSION_PASSED": {
+      "status": "NOT_RUN",
+      "evidence": "完整回归属于常规 CI；Pilot 不执行 HELD_OUT_TEST"
+    },
+    "PILOT_AUTHORIZED": {
+      "status": "FAIL",
+      "evidence": "显式付费授权开关"
+    }
+  },
+  "CODE_PREFLIGHT": "NOT_VERIFIED",
+  "blockers": [
+    "HOST_FILESYSTEM_ISOLATED",
+    "PROVIDER_SECRETS_ISOLATED",
+    "NETWORK_POLICY_ENFORCED",
+    "TOKEN_BUDGET_ENFORCED",
+    "COST_LIMIT_CONFIGURED",
+    "PROVIDER_PARAMETERS_CONFIGURED",
+    "PROVIDER_USAGE_VERIFIED",
+    "PILOT_AUTHORIZED"
+  ],
+  "authorized": false,
+  "paid_requests_sent": 0,
+  "billed_cost_guaranteed": false,
+  "evidence_reused_from": "readiness-final-local-image.json; same source, selected-image mechanisms only"
+}

@@ -169,15 +169,35 @@ class ContextCompressor:
     artifact_store: ArtifactStore
     threshold_bytes: int = 4000
     max_observation_bytes: int = 4000
+    observation_retention_ratio: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not (0.0 < self.observation_retention_ratio <= 1.0):
+            raise ValueError(
+                "observation_retention_ratio must be in (0.0, 1.0]."
+            )
+
+    @property
+    def effective_max_observation_bytes(self) -> int:
+        if self.observation_retention_ratio >= 1.0:
+            return self.max_observation_bytes
+        return max(
+            128,
+            min(
+                self.max_observation_bytes,
+                int(round(self.max_observation_bytes * self.observation_retention_ratio)),
+            ),
+        )
 
     def compress(self, tool_call: ToolCall, result: ToolResult) -> ToolResult:
         if result.name not in COMPRESSIBLE_TOOLS:
             result.compressed_observation = result.content
             return result
+        effective_max_bytes = self.effective_max_observation_bytes
         raw_bytes = len(result.content.encode("utf-8"))
         if (
             raw_bytes <= self.threshold_bytes
-            and raw_bytes <= self.max_observation_bytes
+            and raw_bytes <= effective_max_bytes
         ):
             result.compressed_observation = result.content
             return result
@@ -206,13 +226,14 @@ class ContextCompressor:
             summary=summary,
         )
         compressed_bytes = len(compressed.encode("utf-8"))
-        use_compressed = raw_bytes > self.max_observation_bytes or (
+        effective_max_bytes = self.effective_max_observation_bytes
+        use_compressed = raw_bytes > effective_max_bytes or (
             compressed_bytes < raw_bytes
             and compressed.strip() != result.content.strip()
         )
         observation = compressed if use_compressed else result.content
-        if result.content and not observation and self.max_observation_bytes > 0:
-            observation = self._degradation_marker(self.max_observation_bytes)
+        if result.content and not observation and effective_max_bytes > 0:
+            observation = self._degradation_marker(effective_max_bytes)
             use_compressed = True
             compression_metadata["degraded"] = True
             compression_metadata["degradation_reason"] = "no_candidate_fit_byte_budget"
@@ -275,12 +296,13 @@ class ContextCompressor:
             summary=summary,
             include_metadata=raw_bytes > metadata_bytes * 2,
         )
+        effective_max_bytes = self.effective_max_observation_bytes
         selected, compression_metadata = self._select_candidates(
             candidates,
-            byte_budget=min(self.max_observation_bytes, raw_bytes),
+            byte_budget=min(effective_max_bytes, raw_bytes),
         )
         if not selected:
-            compressed = self._degradation_marker(self.max_observation_bytes)
+            compressed = self._degradation_marker(effective_max_bytes)
             compression_metadata["degraded"] = True
             if compression_metadata["degradation_reason"] is None:
                 compression_metadata["degradation_reason"] = (

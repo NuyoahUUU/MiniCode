@@ -53,6 +53,9 @@ class PlannerState:
         self,
         registry: ToolRegistry,
         workspace: Path,
+        *,
+        equivalent_threshold: int = NO_PROGRESS_EQUIVALENT_OBSERVATIONS,
+        semantic_redundant_threshold: int = NO_PROGRESS_SEMANTIC_REDUNDANT_CALLS,
     ) -> NoProgressSignal | None:
         """Detect repeated read-only calls that add no new information."""
         if len(self.steps) < 2:
@@ -68,7 +71,10 @@ class PlannerState:
         if latest_call.name == "run_tests" or not latest_tool.metadata.is_read_only:
             return None
 
-        semantic_signal = self._unchanged_list_files_observation(workspace)
+        semantic_signal = self._unchanged_list_files_observation(
+            workspace,
+            semantic_redundant_threshold=semantic_redundant_threshold,
+        )
         if semantic_signal is not None:
             return semantic_signal
 
@@ -105,10 +111,7 @@ class PlannerState:
             ):
                 continue
             equivalent_observations += 1
-            if (
-                equivalent_observations
-                >= NO_PROGRESS_EQUIVALENT_OBSERVATIONS
-            ):
+            if equivalent_observations >= equivalent_threshold:
                 return NoProgressSignal(
                     tool_name=latest_call.name,
                     prior_step=prior.index,
@@ -121,6 +124,8 @@ class PlannerState:
     def _unchanged_list_files_observation(
         self,
         workspace: Path,
+        *,
+        semantic_redundant_threshold: int = NO_PROGRESS_SEMANTIC_REDUNDANT_CALLS,
     ) -> NoProgressSignal | None:
         latest = self.steps[-1]
         latest_call = latest.tool_call
@@ -161,7 +166,7 @@ class PlannerState:
             if path == latest_path:
                 observations.append((step, files))
 
-        if len(observations) < NO_PROGRESS_SEMANTIC_REDUNDANT_CALLS + 1:
+        if len(observations) < semantic_redundant_threshold + 1:
             return None
 
         first_step, first_files = observations[0]
@@ -177,7 +182,7 @@ class PlannerState:
             else:
                 redundant_calls += 1
 
-        if redundant_calls < NO_PROGRESS_SEMANTIC_REDUNDANT_CALLS:
+        if redundant_calls < semantic_redundant_threshold:
             return None
         return NoProgressSignal(
             tool_name="list_files",

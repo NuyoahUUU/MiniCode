@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from minicode.runtime.budget import current_budget
+
 from pathlib import Path
 import shlex
 import sys
@@ -95,6 +97,16 @@ class AuthorizedExecutionGateway:
         )
         if not verification.allowed:
             raise ExecutionAuthorizationError(verification.error_code)
+        # Only tighten resources AFTER checking the call-bound authorization.
+        # The approved argv/cwd/arguments and permit identity remain unchanged.
+        budget = current_budget()
+        if budget is not None:
+            timeout_seconds = min(timeout_seconds, budget.remaining_seconds())
+            max_output_bytes = min(max_output_bytes, budget.max_output_bytes)
+        from minicode.runtime.model_resources import current_resources
+        resources = current_resources()
+        if resources is not None:
+            timeout_seconds = min(timeout_seconds,resources.tool_timeout_seconds)
         request = ExecutionRequest(
             session_id=session_id,
             run_id=run_id,

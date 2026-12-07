@@ -72,7 +72,7 @@ class _SmokeLLM(BaseLLM):
     def next_response(self, task, context, steps, tools):
         return LLMResponse(
             thought="smoke",
-            final_answer="MINICODE_KIMI_OK",
+            final_answer="MINICODE_LLM_OK",
             provider=self.provider_name,
             model=self.model_name,
         )
@@ -94,7 +94,7 @@ def test_llm_smoke_uses_primary_provider_without_printing_key(tmp_path, monkeypa
     assert result.exit_code == 0
     assert "Provider: kimi_code" in result.output
     assert "Model: kimi-for-coding" in result.output
-    assert "MINICODE_KIMI_OK" in result.output
+    assert "MINICODE_LLM_OK" in result.output
     assert "sk-cli-secret" not in result.output
 
 

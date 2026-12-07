@@ -4,6 +4,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from minicode.runtime.budget import current_budget, BudgetExhausted, budget_json
+from minicode.llm.kimi import LLMAdapterError
+
 from minicode.agent.events import (
     AgentEvent,
     ApprovalCallback,
@@ -28,6 +31,7 @@ from minicode.context.models import ModelRole
 from minicode.llm.base import BaseLLM
 from minicode.llm.resolver import SingleModelResolver
 from minicode.execution.models import IsolationLevel
+from minicode.harness.spec import HarnessSpec, default_harness
 from minicode.memory.extractor import MemoryExtractor
 from minicode.memory.store import MemoryStore, SQLiteStore
 from minicode.repair.pytest_analyzer import PytestFailureAnalyzer
@@ -40,7 +44,11 @@ from minicode.runtime.evidence import (
     RuntimeEvidenceError,
 )
 from minicode.runtime.tool_lifecycle import RunToolCallLifecycle
-from minicode.runtime.tool_ledger import SideEffectClass, ToolCallStatus
+from minicode.runtime.tool_ledger import (
+    SideEffectClass,
+    ToolCallStatus,
+    classify_side_effect,
+)
 from minicode.security.approval import canonical_arguments_hash
 from minicode.security.models import PermissionLevel
 from minicode.security.policy import SecurityPolicy
@@ -118,18 +126,24 @@ class Agent:
     def create(
         cls,
         workspace: Path,
-        max_steps: int = DEFAULT_MAX_STEPS,
+        max_steps: int | None = None,
         *,
         llm_override: BaseLLM | None = None,
+        harness: HarnessSpec | None = None,
     ) -> "Agent":
+        resolved_harness = harness if harness is not None else default_harness()
+        effective_max_steps = (
+            max_steps if max_steps is not None else resolved_harness.control.max_steps
+        )
         session = RuntimeSession.create(
             workspace,
             llm_override=llm_override,
+            harness=resolved_harness,
         )
         return cls(
             session=session,
             workspace=session.workspace,
-            max_steps=max_steps,
+            max_steps=effective_max_steps,
             registry=session.registry,
             llm=session.llm,
             policy=session.policy,
@@ -275,6 +289,7 @@ class Agent:
                 str(spec["name"]) for spec in all_tool_specs
             }
 
+            harness = getattr(self.session, "harness", None) or default_harness()
             context_skill = ContextSkillCoordinator()
             activation = context_skill.activate_route(
                 route_result,
@@ -289,6 +304,7 @@ class Agent:
                     if manual_resolution is not None
                     else "slash_command" if slash_command is not None else None
                 ),
+                memory_retrieval_limit=harness.context.memory_retrieval_limit,
             )
             skill_catalog = activation["skill_catalog"]
             candidate_skills = activation["candidate_skills"]
@@ -395,6 +411,12 @@ class Agent:
 
         try:
             for index in range(1, self.max_steps + 1):
+                try:
+                    if current_budget() is not None:
+                        current_budget().check()
+                except BudgetExhausted as exc:
+                    failure_reason = exc.reason
+                    break
                 step_identity = run_context.begin_step(index)
                 visible_names = self.collaboration_coordinator.visible_tool_names(
                     collaboration_plan,
@@ -405,14 +427,19 @@ class Agent:
                     for spec in all_tool_specs
                     if str(spec["name"]) in visible_names
                 ]
+                output_reserve = (
+                    harness.context.output_reserve_tokens
+                    if harness.context.output_reserve_tokens is not None
+                    else self.session.llm_settings.max_tokens
+                )
                 context_snapshot = ContextSkillCoordinator().build_request(
                     task=task,
                     workspace=self.workspace,
                     context_budget_tokens=(
                         self.context_builder.max_chars // 4
-                        + self.session.llm_settings.max_tokens
+                        + output_reserve
                     ),
-                    output_reserve_tokens=self.session.llm_settings.max_tokens,
+                    output_reserve_tokens=output_reserve,
                     project_rules=self.session.config.project_rule_sources,
                     tool_specs=callable_tools,
                     active_skill=(
@@ -426,6 +453,7 @@ class Agent:
                     approved=approved,
                     collaboration_plan=collaboration_payload,
                     skill_catalog=skill_catalog,
+                    prompt_policy=harness.prompt,
                 )
                 resolved_context = context_snapshot.resolved_context
                 model_request = context_snapshot.model_request
@@ -460,20 +488,45 @@ class Agent:
                     )
                 )
                 model_started_ns = self.trace.clock.monotonic_ns()
-                if on_event is None:
-                    response = model.next_model_response(
-                        model_request,
-                        list(run_context.steps),
-                    )
-                else:
-                    response = model.next_model_response(
-                        model_request,
-                        list(run_context.steps),
-                        on_text_delta=lambda delta: emit(
-                            "text_delta",
-                            text=delta,
-                        ),
-                    )
+                try:
+                    if on_event is None:
+                        response = model.next_model_response(
+                            model_request,
+                            list(run_context.steps),
+                        )
+                    else:
+                        response = model.next_model_response(
+                            model_request,
+                            list(run_context.steps),
+                            on_text_delta=lambda delta: emit(
+                                "text_delta",
+                                text=delta,
+                            ),
+                        )
+                    if current_budget() is not None:
+                        current_budget().check()
+                except BudgetExhausted as exc:
+                    failure_reason = exc.reason
+                    break
+                except LLMAdapterError as exc:
+                    safe_detail = self.registry.redactor.redact_text(
+                        f"{type(exc).__name__}: {exc}"
+                    ).sanitized[:300]
+                    try:
+                        self.trace.record(
+                            TraceEventType.RUNTIME_NOTICE,
+                            RuntimeNoticePayload(
+                                code="model.provider_failure",
+                                outcome="failed",
+                                sanitized_summary=safe_detail,
+                            ),
+                            step_id=step_identity.step_id,
+                            model_call_id=step_identity.model_call_id,
+                        )
+                    except Exception:
+                        pass
+                    failure_reason = "provider_failure"
+                    break
                 response_metadata: dict[str, object] = {}
                 if response.provider is None:
                     response_metadata["provider"] = provider_name
@@ -596,10 +649,14 @@ class Agent:
                     execution_gateway=self.session.execution_gateway,
                     redactor=self.session.redactor,
                 )
-                execution = tool_step.execute(
-                    tool_execution_request,
-                    lifecycle=tool_lifecycle,
-                )
+                try:
+                    execution = tool_step.execute(
+                        tool_execution_request,
+                        lifecycle=tool_lifecycle,
+                    )
+                except BudgetExhausted as exc:
+                    failure_reason = exc.reason
+                    break
                 result = execution.result
                 collaboration_stage_index = execution.collaboration_stage_index
                 collaboration_denied = (
@@ -688,9 +745,18 @@ class Agent:
                 ).unchanged_read_only_observation(
                     registry=self.registry,
                     workspace=self.workspace,
+                    equivalent_threshold=(
+                        harness.control.no_progress_equivalent_observations
+                    ),
+                    semantic_redundant_threshold=(
+                        harness.control.no_progress_semantic_redundant_calls
+                    ),
                 )
                 if progress_signal is not None:
-                    reroute_decision = SkillReroutePolicy().decide(
+                    reroute_decision = SkillReroutePolicy(
+                        enabled=harness.control.skill_reroute_enabled,
+                        max_attempts=harness.control.max_skill_reroute_attempts,
+                    ).decide(
                         SkillRerouteFacts(
                             trigger="no_progress_unchanged_observation",
                             current_skill=active_skill_name(),
@@ -739,6 +805,7 @@ class Agent:
                                 memory_store=self.memory_store,
                                 selected_at_step=index,
                                 selection_source="reroute",
+                                memory_retrieval_limit=harness.context.memory_retrieval_limit,
                             )
                             skill_catalog = activation["skill_catalog"]
                             candidate_skills = activation["candidate_skills"]
@@ -781,6 +848,26 @@ class Agent:
                     )
                     break
 
+            else:
+                # A fully consumed loop is a resource stop, even when the last
+                # tool observed a failing test. Preserve explicit earlier stops.
+                failure_reason = ("permission_denied" if permission_denied else
+                                  "collaboration_stage_denied" if collaboration_denied else
+                                  "max_steps_exhausted")
+
+            if current_budget() is not None:
+                if failure_reason == "max_steps_exhausted":
+                    with current_budget().lock:
+                        current_budget().reason = failure_reason
+                try:
+                    current_budget().check()
+                except BudgetExhausted as exc:
+                    failure_reason = exc.reason
+                self.trace.record(
+                    TraceEventType.RUNTIME_NOTICE,
+                    RuntimeNoticePayload(code="run.budget",
+                                         sanitized_summary=budget_json(current_budget())),
+                )
             gate_results = self.collaboration_coordinator.evaluate_quality_gates(
                 plan=collaboration_plan,
                 steps=list(run_context.steps),
@@ -1103,13 +1190,7 @@ class Agent:
         *,
         is_executable: bool,
     ) -> SideEffectClass:
-        if is_executable or permission_level is PermissionLevel.CODE_EXECUTION:
-            return SideEffectClass.CODE_EXECUTION
-        if permission_level is PermissionLevel.WORKSPACE_WRITE:
-            return SideEffectClass.WORKSPACE_WRITE
-        if permission_level in {
-            PermissionLevel.READ_ONLY,
-            PermissionLevel.COMMAND_SAFE,
-        }:
-            return SideEffectClass.READ_ONLY
-        return SideEffectClass.OTHER_EFFECT
+        return classify_side_effect(
+            permission_level,
+            is_executable=is_executable,
+        )

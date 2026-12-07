@@ -1,0 +1,350 @@
+--- before/minicode/eval/live_readiness.py
++++ minicode/eval/live_readiness.py
+@@ -3,41 +3,30 @@
+ import os
+ import subprocess
+ import sys
+-import tempfile
+ import xml.etree.ElementTree as ET
+ 
+-from minicode.runtime.experiment_budget import PriceSnapshot
++from minicode.eval.provider_preflight import parameter_check, price_check, usage_check, token_contract_verified
+ 
+ REQUIRED=(
+     'HOST_FILESYSTEM_ISOLATED','PROVIDER_SECRETS_ISOLATED','NETWORK_POLICY_ENFORCED',
+-    'MODEL_CALL_LIMIT_ENFORCED','TOKEN_BUDGET_ENFORCED','EXPERIMENT_BUDGET_ENFORCED',
++    'MODEL_CALL_LIMIT_ENFORCED','TOKEN_BUDGET_ENFORCED','TOKEN_BUDGET_MECHANISM_VERIFIED','EXPERIMENT_BUDGET_ENFORCED',
+     'COST_LIMIT_CONFIGURED','OFFLINE_PLAN_NOT_EXPOSED','INDEPENDENT_ORACLE_VERIFIED',
+-    'EXPERIMENT_ARMS_ISOLATED','LEDGER_RECOVERY_VERIFIED','CI_REGRESSION_PASSED')
++    'EXPERIMENT_ARMS_ISOLATED','LEDGER_RECOVERY_VERIFIED','PILOT_REGRESSION_PASSED',
++    'VALIDATION_INPUTS_VERIFIED')
+ VALID_STATUSES={'PASS','FAIL','NOT_VERIFIED','NOT_APPLICABLE'}
+ 
+ 
+ def readiness_report(config,evidence):
+     checks={key:dict(status='NOT_VERIFIED',evidence='尚无本次执行证据') for key in REQUIRED}
+     for key,value in evidence.items():
+-        if key in checks and value.get('status') in VALID_STATUSES:
++        if key in checks and isinstance(value,dict) and value.get('status') in VALID_STATUSES:
+             checks[key]=dict(value)
+     # Mandatory checks cannot be waived by NOT_APPLICABLE.
+     for key in REQUIRED:
+         if checks[key]['status']=='NOT_APPLICABLE':
+             checks[key]=dict(status='NOT_VERIFIED',evidence='必需项不接受 NOT_APPLICABLE')
+-    try:
+-        if config.price_snapshot is None:
+-            raise ValueError('price_snapshot_missing')
+-        price=PriceSnapshot(**config.price_snapshot)
+-        if (price.provider!=config.provider or price.model!=config.model or price.currency!='USD'):
+-            raise ValueError('price_identity_or_currency_mismatch')
+-        if price.reasoning_rule!='included_in_output':
+-            raise ValueError('provider_usage_contract_unsupported')
+-        checks['COST_LIMIT_CONFIGURED']=dict(status='PASS',evidence=price.source,price_version=price.version,
+-            scope='LOCAL_ESTIMATED_AND_REPORTED_USAGE_COST_ONLY')
+-    except (ValueError,TypeError) as exc:
+-        checks['COST_LIMIT_CONFIGURED']=dict(status='FAIL',evidence=str(exc))
+-    if not (config.request_bound_verified and config.request_input_tokens_upper_bound and config.request_bound_source):
++    checks['COST_LIMIT_CONFIGURED']=price_check(config)
++    if not token_contract_verified(config):
+         checks['TOKEN_BUDGET_ENFORCED']=dict(status='NOT_VERIFIED',evidence='Provider 请求输入上界尚未核定')
+     if not config.sandbox_image_id:
+         for key in ('HOST_FILESYSTEM_ISOLATED','PROVIDER_SECRETS_ISOLATED','NETWORK_POLICY_ENFORCED'):
+@@ -48,31 +37,45 @@
+         status='NOT_VERIFIED' if config.require_provider_spending_cap else 'NOT_APPLICABLE',
+         evidence='需要独立核实 Provider 实际支付/配额限制' if config.require_provider_spending_cap
+             else '本配置仅要求本地保守费用准入，不声称绝对账单硬上限')
+-    checks['PROVIDER_PARAMETERS_CONFIGURED']=dict(
+-        status='FAIL' if config.model=='REQUIRES_EXPLICIT_MODEL' or '.invalid' in config.base_url else 'PASS',
+-        evidence='显式 Pilot 配置；未创建 Provider')
+-    required=(*REQUIRED,'PROVIDER_PARAMETERS_CONFIGURED',
++    checks['PROVIDER_PARAMETERS_CONFIGURED']=parameter_check(config)
++    checks['PROVIDER_USAGE_VERIFIED']=usage_check(config)
++    checks['CI_REGRESSION_PASSED']=dict(status='NOT_RUN', evidence='完整回归属于常规 CI；Pilot 不执行 HELD_OUT_TEST')
++    checks['PILOT_AUTHORIZED']=dict(status='PASS' if config.authorized else 'FAIL', evidence='显式付费授权开关')
++    # Explicit failed/unknown observations cannot be promoted by configuration.
++    for key,value in evidence.items():
++        if key in checks and (not isinstance(value,dict) or value.get('status')!='PASS'):
++            status=value.get('status') if isinstance(value,dict) else None
++            checks[key]=dict(status='FAIL' if status=='FAIL' else 'NOT_VERIFIED',
++                evidence='本次证据失败或尚未核定；配置不能代替执行证据')
++    required=(*REQUIRED,'PROVIDER_PARAMETERS_CONFIGURED','PROVIDER_USAGE_VERIFIED','PILOT_AUTHORIZED',
+               *(('PROVIDER_SPENDING_CAP_VERIFIED',) if config.require_provider_spending_cap else ()))
+     blockers=[key for key in required if checks[key]['status']!='PASS']
++    code_keys=tuple(k for k in REQUIRED if k not in {'TOKEN_BUDGET_ENFORCED','COST_LIMIT_CONFIGURED'})
+     return dict(LIVE_PILOT_READY='NOT_READY' if blockers else 'READY',checks=checks,
++        CODE_PREFLIGHT=('FAIL' if any(checks[k]['status']=='FAIL' for k in code_keys) else
++            'PASS' if all(checks[k]['status']=='PASS' for k in code_keys) else 'NOT_VERIFIED'),
+         blockers=blockers,authorized=config.authorized,paid_requests_sent=0,
+         billed_cost_guaranteed=False)
+ 
+ 
+ def collect_readiness_evidence(config,*,include_ci=False,output_directory):
+-    """Run fixed, provider-free checks; skipped OS probes stay NOT_VERIFIED."""
++    """Run scoped checks only; legacy include_ci never executes full CI.
++
++    Full regression remains `make ci`. Pilot admission verifies the same safety,
++    budget, recovery and Oracle mechanisms using authorized inputs only.
++    """
+     root=Path(__file__).resolve().parents[2]
+     output=Path(output_directory); output.mkdir(parents=True,exist_ok=True)
+     groups={
+-        'sandbox':(['tests/test_container_sandbox.py','tests/test_isolated_oracle.py'],
++        'sandbox':(['tests/test_container_sandbox.py','tests/test_pilot_validation_boundary.py'],
+             ['HOST_FILESYSTEM_ISOLATED','PROVIDER_SECRETS_ISOLATED','NETWORK_POLICY_ENFORCED','INDEPENDENT_ORACLE_VERIFIED']),
+         'budget':(['tests/test_experiment_budget.py','tests/test_budget_provider_gateway.py','tests/test_runtime_trial_budget.py','tests/test_phase26_pilot.py','tests/test_runtime_crash_consistency.py','tests/test_tool_call_ledger.py','tests/test_recovery_runtime_integration.py'],
+-            ['TOKEN_BUDGET_ENFORCED','EXPERIMENT_BUDGET_ENFORCED','MODEL_CALL_LIMIT_ENFORCED','LEDGER_RECOVERY_VERIFIED']),
+-        'isolation':(['tests/test_eval_phase25_runtime.py','tests/test_eval_phase25_pilot.py','tests/test_eval_coding_experiment_protocol.py'],
+-            ['OFFLINE_PLAN_NOT_EXPOSED','EXPERIMENT_ARMS_ISOLATED']),
++            ['TOKEN_BUDGET_ENFORCED','TOKEN_BUDGET_MECHANISM_VERIFIED','EXPERIMENT_BUDGET_ENFORCED','MODEL_CALL_LIMIT_ENFORCED','LEDGER_RECOVERY_VERIFIED']),
++        'isolation':(['tests/test_eval_phase25_pilot.py','tests/test_live_pilot_preflight.py','tests/test_pilot_validation_boundary.py'],
++            ['OFFLINE_PLAN_NOT_EXPOSED','EXPERIMENT_ARMS_ISOLATED','VALIDATION_INPUTS_VERIFIED']),
+     }
+     evidence={}
+-    environment=dict(os.environ,MINICODE_RUN_LIVE_PROVIDER_TESTS='false')
++    environment=dict(os.environ,MINICODE_RUN_LIVE_PROVIDER_TESTS='false',MINICODE_LLM_ENABLED='false')
+     # Tests must probe the selected immutable image, not an unrelated tag.
+     if config.sandbox_image_id:
+         environment['MINICODE_SANDBOX_TEST_IMAGE']=config.sandbox_image_id
+@@ -82,7 +85,8 @@
+         junit=output/(group+'.xml')
+         log=output/(group+'.log')
+         with log.open('w') as handle:
+-            result=subprocess.run([sys.executable,'-m','pytest',*tests,'--junitxml='+str(junit)],
++            result=subprocess.run([sys.executable,'-m','pytest','-p','minicode.eval.pilot_test_guard',
++                *tests,'--junitxml='+str(junit)],
+                 cwd=root,env=environment,stdout=handle,stderr=subprocess.STDOUT)
+         tree=ET.parse(junit)
+         suites=list(tree.getroot().iter('testsuite'))
+@@ -91,9 +95,20 @@
+         status='FAIL' if result.returncode else 'NOT_VERIFIED' if skipped or count==0 else 'PASS'
+         for key in keys:
+             evidence[key]=dict(status=status,evidence=str(junit),test_count=count,skipped=skipped)
+-    if include_ci:
+-        log=output/'ci.log'
+-        with log.open('w') as handle:
+-            result=subprocess.run(['make','ci'],cwd=root,env=environment,stdout=handle,stderr=subprocess.STDOUT)
+-        evidence['CI_REGRESSION_PASSED']=dict(status='PASS' if result.returncode==0 else 'FAIL',evidence=str(log))
+-    return readiness_report(config,evidence)
++    evidence['PILOT_REGRESSION_PASSED']=dict(
++        status='PASS' if all(v['status']=='PASS' for v in evidence.values()) else 'NOT_VERIFIED',
++        evidence='本次固定专项检查集；完整 CI 单独执行')
++    # Bind executed checks to selected inputs and source state, not historical CI.
++    import hashlib
++    import json
++    from minicode.eval.pilot_inputs import VIEW_SHA256
++    source_hash=hashlib.sha256()
++    for path in sorted((* (root/'minicode').rglob('*.py'), * (root/'tests').rglob('*.py'))):
++        source_hash.update(path.relative_to(root).as_posix().encode())
++        source_hash.update(path.read_bytes())
++    report=readiness_report(config,evidence)
++    report['evidence_binding']=dict(config_sha256=hashlib.sha256(
++        json.dumps(config.model_dump(),sort_keys=True).encode()).hexdigest(),
++        source_sha256=source_hash.hexdigest(),validation_view_sha256=VIEW_SHA256,
++        scope='VALIDATION_ONLY_NO_REFERENCE_PLANS',legacy_include_ci_requested=include_ci)
++    return report
+--- before/minicode/eval/coding_pilot.py
++++ minicode/eval/coding_pilot.py
+@@ -19,6 +19,8 @@
+ )
+ from minicode.eval.coding_fixtures import CodingFixtureMaterializer
+ from minicode.eval.dataset_loader import load_eval_dataset
++from minicode.eval.pilot_inputs import load_pilot_dataset, SOURCE_DATASET_SHA256
++from minicode.eval.provider_preflight import ProviderContract, PricingApproval, parameter_check, price_check, token_contract_verified
+ from minicode.execution.sandbox import HardenedSubprocessSandbox
+ from minicode.memory.models import MemoryCandidate
+ from minicode.memory.store import MemoryStore, SQLiteStore
+@@ -32,6 +34,8 @@
+     request_input_tokens_upper_bound: int | None = Field(default=None, ge=1)
+     request_bound_source: str | None = None
+     request_bound_verified: bool = False
++    provider_contract: ProviderContract | None = None
++    pricing_approval: PricingApproval | None = None
+     max_request_payload_bytes: int = Field(default=256000, ge=128, le=1048576)
+     price_snapshot: dict[str, str | None] | None = None
+     require_provider_spending_cap: bool = False
+@@ -84,8 +88,7 @@
+ 
+ 
+ def audit_representativeness(manifest):
+-    dataset = load_eval_dataset(manifest)
+-    by_id = {c.case_id: c for c in dataset.cases}
++    # Metadata-only audit: never load reference plans or held-out fixtures.
+     return [dict(task_id=r.case_id, category=r.category.value, partition=r.split.value,
+                  route='fix_pytest', initial_failing_test_required=True,
+                  feature_is_stub_completion=r.category.value == 'FEATURE',
+@@ -94,7 +97,7 @@
+                  source_project=r.source_project, defect_family=r.defect_family,
+                  offline_reference_required=False, live_capability_success='NOT_RUN',
+                  live_without_plan='INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION',
+-                 fixture_ref=by_id[r.case_id].fixture_ref,
++                 fixture_ref=r.case_id,
+                  boundary=('补全预声明函数，通过失败测试验证；未覆盖开放需求设计' if r.category.value == 'FEATURE'
+                            else '修复植入缺陷并提取共享逻辑；未覆盖行为保持且初始全绿的重构' if r.category.value == 'REFACTOR'
+                            else '固定 pytest 修复路由；未验证自由 Skill 选择能力'))
+@@ -107,14 +110,13 @@
+     blockers = []
+     if not config.sandbox_image_id:
+         blockers.append('HOST_READ_ISOLATION_UNAVAILABLE')
+-    if not (config.request_bound_verified and config.request_input_tokens_upper_bound
+-            and config.request_bound_source):
++    if not token_contract_verified(config):
+         blockers.append('HARD_TOTAL_TOKEN_LIMIT_UNAVAILABLE')
+-    if config.price_snapshot is None:
++    if price_check(config)['status'] != 'PASS':
+         blockers.append('PROVIDER_PRICING_UNRESOLVED')
+     if config.require_provider_spending_cap:
+         blockers.append('PROVIDER_SPENDING_CAP_NOT_VERIFIED')
+-    if config.model == 'REQUIRES_EXPLICIT_MODEL' or '.invalid' in config.base_url:
++    if parameter_check(config)['status'] != 'PASS':
+         blockers.append('PROVIDER_PARAMETERS_UNRESOLVED')
+     # A static preparation report always requires fresh execution evidence.
+     blockers.append('LIVE_ADMISSION_CHECKS_NOT_VERIFIED')
+@@ -167,7 +169,7 @@
+ 
+ 
+ def prepare_pilot(config: PilotConfig, manifest):
+-    dataset = load_eval_dataset(manifest)
++    dataset = load_pilot_dataset(manifest)
+     if dataset.manifest.dataset_version != config.dataset_version:
+         raise ValueError('dataset_version_mismatch')
+     validation = {r.case_id for r in TASK_RECORDS if r.split is Split.VALIDATION}
+@@ -188,6 +190,8 @@
+         blockers.append('PAIRED_CONTROL_MISMATCH')
+     return dict(contract_version='minicode-validation-pilot-v1', config=config.model_dump(),
+                 config_hash=fingerprint, dataset_content_sha256=dataset.dataset_content_sha256,
++                source_dataset_content_sha256=SOURCE_DATASET_SHA256,
++                input_scope='VALIDATION_ONLY_NO_REFERENCE_PLANS',
+                 readiness='NOT_READY' if blockers else 'READY', blockers=blockers,
+                 authorized=config.authorized, live_task_success_rate='NOT_RUN',
+                 validation_task_ids=sorted(validation), schedule=schedule,
+--- before/minicode/eval/pilot_execution.py
++++ minicode/eval/pilot_execution.py
+@@ -23,7 +23,7 @@
+             raise ValueError('pilot_not_authorized')
+         self.output.mkdir(parents=True,exist_ok=True)
+         report=prepare_pilot(config,self.manifest)
+-        readiness=collect_readiness_evidence(config,include_ci=True,
++        readiness=collect_readiness_evidence(config,
+             output_directory=self.output/'admission')
+         if readiness['LIVE_PILOT_READY']!='READY':
+             self._write('readiness.json',readiness)
+@@ -33,7 +33,7 @@
+         from minicode.eval.coding_fixtures import CodingFixtureMaterializer
+         from minicode.eval.adapters import CodingTaskAdapter,EvalAdapterRegistry
+         from minicode.eval.runner import CodingEvalRunner
+-        from minicode.eval.dataset_loader import load_eval_dataset
++        from minicode.eval.pilot_inputs import load_pilot_dataset
+         from minicode.llm.claude import ClaudeAdapter
+         from minicode.llm.kimi import KimiAdapter
+         from minicode.memory.models import MemoryCandidate
+@@ -41,7 +41,7 @@
+         trial_evidence_root=self.output/'trials'
+         trial_evidence_root.mkdir(exist_ok=True)
+         oracle=IsolatedCodingOracle(sandbox,timeout_seconds=config.oracle_timeout_seconds)
+-        dataset=load_eval_dataset(self.manifest)
++        dataset=load_pilot_dataset(self.manifest)
+         cases={c.case_id:c for c in dataset.cases}
+         ledger=ExperimentBudgetLedger(self.output/'experiment-budget.sqlite3',experiment_id=self.experiment_id,
+             max_tokens=config.total_max_tokens,max_cost=str(config.max_cost_usd),
+@@ -69,7 +69,10 @@
+                 if not isinstance(provider,(ClaudeAdapter,KimiAdapter)) or any(provider is p for p in providers):
+                     raise ValueError('pilot_requires_fresh_managed_provider')
+                 providers.append(provider)
+-                if (provider.provider_name!=config.provider or provider.model_name!=config.model
++                if (not provider.settings.enabled or provider.settings.provider!=config.provider
++                        or provider.settings.model!=config.model
++                        or not provider.settings.api_key.get_secret_value()
++                        or provider.provider_name!=config.provider or provider.model_name!=config.model
+                         or provider.settings.max_retries!=config.max_retries
+                         or provider.settings.timeout_seconds>config.request_timeout_seconds
+                         or provider.settings.base_url!=config.base_url):
+--- before/minicode/eval/dataset_loader.py
++++ minicode/eval/dataset_loader.py
+@@ -56,6 +56,9 @@
+     cases: tuple[EvalCase, ...]
+     fixture_files: tuple[LoadedFixtureFile, ...]
+     dataset_content_sha256: str
++    # Answer-free scoped views carry their exact canonical cases in memory.
++    # Full regression datasets retain the existing on-disk verification path.
++    cases_bytes: bytes | None = None
+ 
+ 
+ @dataclass(frozen=True)
+--- before/minicode/eval/coding_fixtures.py
++++ minicode/eval/coding_fixtures.py
+@@ -214,6 +214,8 @@
+     only needs the exact bytes to recompute the canonical identity; failures
+     are reported as fixture identity failures rather than leaking I/O details.
+     """
++    if dataset.cases_bytes is not None:
++        return dataset.cases_bytes
+     if dataset.manifest is None:
+         return b""
+     try:
+--- before/minicode/cli.py
++++ minicode/cli.py
+@@ -1588,7 +1588,7 @@
+ def coding_pilot_readiness_command(
+     config: Path = typer.Option(Path("evals/pilots/validation-v1.json"), "--config"),
+     output_directory: Path = typer.Option(..., "--output-directory"),
+-    include_ci: bool = typer.Option(False, "--include-ci"),
++    include_ci: bool = typer.Option(False, "--include-ci", help="兼容旧参数；仍只运行 Pilot 专项，完整 CI 请单独执行 make ci。"),
+ ) -> None:
+     """运行固定离线准入检查；不会创建 Provider 或发送付费请求。"""
+     from minicode.eval.coding_pilot import PilotConfig
+@@ -1606,6 +1606,7 @@
+     except (ValueError,OSError) as exc:
+         typer.echo(f"准入检查失败：{getattr(exc,'code',type(exc).__name__)}",err=True)
+         raise typer.Exit(2) from exc
++    typer.echo(f"CODE_PREFLIGHT = {report['CODE_PREFLIGHT']}")
+     typer.echo(f"LIVE_PILOT_READY = {report['LIVE_PILOT_READY']}")
+     for name,check in report['checks'].items():
+         typer.echo(f"{name}: {check['status']}")
+--- before/docs/architecture/phase26-isolation-and-budget.md
++++ docs/architecture/phase26-isolation-and-budget.md
+@@ -1,6 +1,8 @@
+ # Phase 2.6：隔离与实验预算契约
+ 
+ 日期：2026-10-15。承接 Phase 2.5，新增能力仅用于受控 Coding Pilot；不扩展 Memory/Skill/Benchmark，不修改冻结 Oracle、Baseline、Policy、Gold。
++
++2026-10-16 准入修订：Provider 语义/合同检查和 VALIDATION 专项 Preflight 见本文末节；完整 CI 与 Pilot 准入分别报告。
+ 
+ ## 隔离边界与威胁模型
+ 
+@@ -90,10 +92,34 @@
+ # 只做固定离线准入检查，不创建 Provider，不发送付费请求。
+ python -m minicode eval coding-pilot-readiness \
+   --config evals/pilots/validation-v1.json \
+-  --output-directory /absolute/new/evidence-directory --include-ci
++  --output-directory /absolute/new/evidence-directory
+ ```
+ 
+ 准入项为 PASS/FAIL/NOT_VERIFIED/NOT_APPLICABLE；必需项不允许以 NOT_APPLICABLE 豁免。
+-省略完整 CI 时 CI_REGRESSION_PASSED 保持 NOT_VERIFIED；OS 测试镜像/运行时缺失或测试 skipped 时隔离项保持 NOT_VERIFIED。
++CI_REGRESSION_PASSED 在 Pilot 中始终为 NOT_RUN，不参与 Pilot 的专项准入；常规 `make ci` 继续执行全量回归、双冻结 Gate 及原有审计链。
++Pilot 必须通过 PILOT_REGRESSION_PASSED、VALIDATION_INPUTS_VERIFIED 以及原有隔离、预算、恢复和 Oracle 检查。OS 测试镜像/运行时缺失或测试 skipped 时仍为 NOT_VERIFIED。
+ READY 的退出码为 0，NOT_READY 的退出码为 30；prepare 的退出码 0 仍只表示准备报告写出。
+ 默认 Pilot 未指定不可变镜像、Provider/Model/完整价格和可靠请求上界，因此仍为 NOT_READY。READY 也不自动授权付费。
++
++## 2026-10-16：Preflight 边界与 Provider 合同
++
++`coding-pilot-readiness` 仅执行固定专项 pytest，兼容保留的 `--include-ci` 也不会启动 `make ci`。
++`PilotExperiment.run()` 使用相同受限入口。测试进程通过 `pilot_test_guard` 禁止完整 dataset loader、原始 cases.jsonl 读取、非 VALIDATION 冻结任务执行、真实 Provider transport 和 Python 网络连接。
++容器、独立 Oracle、预算账本、并发预留、未知 Usage、崩溃恢复、Offline Plan 隔离及配对控制均继续验证；不把缺失或 skipped 证据改成 PASS。
++
++`validation-inputs-v1.json` 是独立的、源码摘要固定的授权输入视图：只含 6 个 VALIDATION case 的任务/安全/Oracle 契约（移除 offline_plan）和 24 个 fixture 文件的大小/摘要。
++它绑定原冻结 manifest 的字节摘要和原 dataset digest。加载器只读取这份视图、原 manifest 及逐个白名单 fixture；物化使用内存中的精确 cases bytes 重算视图摘要，不再打开完整 cases.jsonl。
++输入视图摘要与完整数据集摘要分开报告，不能把视图验证冒充全数据集验证。完整 loader 的默认行为、冻结数据、Oracle、Baseline、Policy 和 Gate 阈值保持原样。
++
++`PilotConfig` 新增两个默认缺失的核定对象，未提供时不能准入：
++
++- `provider_contract`：`verified`、证据 `source`、与 Pilot 完全相同的 `provider/model/base_url`、实际 `billing_provider`、可核验 `resolved_model`，以及 `usage_schema`、`output_limit_parameter`、推理/缓存包含规则、上下文窗口、最大输出及 `input_bound_source`。
++- `pricing_approval`：`verified`、核定 `source`、相同 Provider/Model/Endpoint 与实际计费方、价格版本和来源、计费单位及 `no_additional_charges`。它必须与完整 PriceSnapshot 一致。
++
++以上 `verified=true` 只能表示操作者已审阅对应证据，不会自动核验供应商声明，也不等于模型能力已实测；不能为通过 Checker 自填核定标记。
++服务契约证据必须覆盖完整请求（system/user 内容、工具 schema、服务端模板），并证明输出限制包含全部推理消耗。当前仅支持 OpenAI-compatible Usage、`max_tokens` 和推理计入输出/缓存计入输入的合同；其他口径拒绝准入。
++价格必须显式包含输入、输出、缓存、reasoning_rule、币种、生效日、版本与来源，并证明没有当前账本无法表达的附加费用；Ledger 的历史缓存回退规则不构成完整价格证明。
++
++`CODE_PREFLIGHT` 只表示本次隔离、预算机制、恢复、Oracle 与授权输入检查的代码证据；缺少本次证据不能通过。
++`LIVE_PILOT_READY` 额外要求真实 Provider/Usage/Token 上界/完整价格/费用合同与显式 `authorized=true`，并在严格支付上限模式要求供应商侧限制证据。UNKNOWN、NOT_VERIFIED 和必需项的 NOT_APPLICABLE 均不能变成 PASS。
++默认配置的 authorized 仍为 false；本轮未发送付费请求。

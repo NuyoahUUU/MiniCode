@@ -204,9 +204,9 @@ def test_all_memory_cases_execute_through_eval_runner(
     results = EvalRunner().run_suite(dataset)
 
     assert len(results) == expected_count
-    assert all(
-        item.result.status is EvalResultStatus.PASSED for item in results
-    )
+    # 完整真实套件必须通过；不得过滤失败用例或修改 Gold。
+    assert tuple(item.case_id for item in results) == tuple(case.case_id for case in dataset.cases)
+    assert all(item.result.status is EvalResultStatus.PASSED for item in results)
 
 
 def test_memory_quality_deduplicates_repeated_observation_and_keeps_other_gaps_visible():

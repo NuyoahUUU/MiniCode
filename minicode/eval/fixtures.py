@@ -23,6 +23,7 @@ from minicode.eval.contracts import (
     RuntimeRegressionEvalCase,
     ToolSafetyEvalCase,
 )
+from minicode.eval.coding_contracts import CodingTaskEvalCase
 from minicode.eval.dataset_loader import LoadedEvalDataset, LoadedFixtureFile
 from minicode.eval.p1c3_fixtures import (
     P1C3FixtureDescriptor,
@@ -108,8 +109,19 @@ class FixtureMaterializer:
         | MemoryDownstreamEvalCase
         | ContextCompressionEvalCase
         | ArtifactRehydrationEvalCase
-        | ContextCompletionParityEvalCase,
+        | ContextCompletionParityEvalCase
+        | CodingTaskEvalCase,
     ) -> Iterator[MaterializedEvalCase]:
+        # Coding fixtures use a richer lifecycle (digest + baseline snapshot)
+        # while preserving this long-standing entry point for callers.
+        if getattr(case, "case_kind", None) == "CODING_TASK":
+            from minicode.eval.coding_fixtures import CodingFixtureMaterializer
+
+            with CodingFixtureMaterializer(
+                temporary_root=self.temporary_root
+            ).materialize(dataset, case) as materialized:
+                yield materialized  # type: ignore[misc]
+            return
         parent = str(self.temporary_root) if self.temporary_root else None
         with tempfile.TemporaryDirectory(
             prefix="minicode-eval-",

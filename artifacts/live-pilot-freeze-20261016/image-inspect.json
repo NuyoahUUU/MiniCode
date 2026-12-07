@@ -1,0 +1,42 @@
+{
+  "Id": "sha256:bfaf70af89b2569b3fe3e207d1cbab7ac1e440bd5d34b1a4e53da38fdb4ccfc2",
+  "RepoTags": [
+    "minicode-sandbox:phase26"
+  ],
+  "RepoDigests": [],
+  "Created": "2026-10-15T12:40:15.414286834Z",
+  "Architecture": "amd64",
+  "Os": "linux",
+  "DockerVersion": "",
+  "RootFS": {
+    "Layers": [
+      "sha256:411a86676185cb54d695a805b238194a64e9b77e0c723f3802fbb87d333ea0b3",
+      "sha256:ebad55931d5b35d9cf64ab801f5b6f4e96821c5fcd17f4109e5774b039114014",
+      "sha256:f19f6d6c86377e4b77a2a5b5d8f56e7ecb205193e6f6b68aa74f61e382427936",
+      "sha256:6fdca0968d0fffb99492a80150c0c18077f7452fe77b70e950c3aefaf85dfe54",
+      "sha256:dc579b88a6382c4eb07220171c972dc7f916f7bbbdd8886f520f91bdb3729878",
+      "sha256:2d16cb89de07073ae415fb4dca89f848f8f1d165151675ebb6c072330d98ffcd",
+      "sha256:8aadf26367b865a6696e8d018340d093a3971867b678aa8d0633c92b4504eb4e",
+      "sha256:8916c80d44037640c2d04b7a19da2cbf196f07867982dac47c46f0f37eebb504",
+      "sha256:7d5af5fefed395a3410c33a7f43cde31b318cff0abe7e0f0efa5a787489294b6"
+    ],
+    "Type": "layers"
+  },
+  "config": {
+    "User": "65534:65534",
+    "WorkingDir": "/workspace",
+    "Entrypoint": null,
+    "Cmd": [
+      "python3"
+    ],
+    "Env": [
+      "PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "LANG=C.UTF-8",
+      "GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305",
+      "PYTHON_VERSION=3.12.14",
+      "PYTHON_SHA256=5c8462af5790baf43a321a1559dbe0db06d1be4300fb85fb53c40060668e548a",
+      "PYTHONPATH=/opt/minicode"
+    ],
+    "Labels": null
+  }
+}

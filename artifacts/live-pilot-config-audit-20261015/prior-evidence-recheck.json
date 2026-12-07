@@ -1,0 +1,21 @@
+{
+  "prior_ci_exit_code": 0,
+  "prior_source_file_count": 271,
+  "source_mismatches": [],
+  "current_source_not_in_prior_manifest": [],
+  "prior_pytest_summary": [
+    "1373 passed, 14 skipped in 162.80s (0:02:42)"
+  ],
+  "prior_gate_go_count": 4,
+  "benchmark_validation_top_keys": [
+    "contract_version",
+    "dataset_content_sha256",
+    "dataset_id",
+    "dataset_version",
+    "is_ready",
+    "split",
+    "task_count",
+    "tasks",
+    "valid_task_count"
+  ]
+}

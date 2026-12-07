@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 from minicode.collaboration.models import (
     AgentRole,
     CollaborationPlan,
@@ -16,6 +18,22 @@ class CollaborationCoordinator:
     This is intentionally lightweight: the main agent remains the executor, while
     the coordinator records role-like responsibilities and quality gates.
     """
+
+    def __init__(
+        self,
+        stage_tool_overrides: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+    ) -> None:
+        self._stage_tool_overrides: dict[str, dict[str, list[str]]] = (
+            {
+                skill_name: {
+                    stage_id: list(tools)
+                    for stage_id, tools in stage_map.items()
+                }
+                for skill_name, stage_map in stage_tool_overrides.items()
+            }
+            if stage_tool_overrides
+            else {}
+        )
 
     def plan(
         self,
@@ -119,6 +137,27 @@ class CollaborationCoordinator:
                 )
             ]
             gates = ["dangerous commands are refused before subprocess execution"]
+        elif skill == "evolve_mutate":
+            tasks = [
+                CollaborationTask(
+                    id="evolve-mutate",
+                    role=AgentRole.PATCHER,
+                    objective="Inspect solver/training artifacts and apply a mutation to solver.py.",
+                    tools=["list_files", "read_file", "grep_code", "apply_patch"],
+                    approval_required=True,
+                ),
+                CollaborationTask(
+                    id="evolve-verify",
+                    role=AgentRole.TESTER,
+                    objective="Run training-set verification tests and refine solver.py if needed.",
+                    tools=["run_tests", "read_file", "apply_patch"],
+                    approval_required=True,
+                ),
+            ]
+            gates = [
+                "--yes required for workspace write",
+                "train-set self-test verification",
+            ]
         else:
             tasks = [
                 CollaborationTask(
@@ -133,6 +172,17 @@ class CollaborationCoordinator:
                 )
             ]
             gates = ["read-only workspace inspection"]
+
+        stage_overrides = self._stage_tool_overrides.get(skill)
+        if stage_overrides:
+            tasks = [
+                item.model_copy(
+                    update={"tools": list(stage_overrides[item.id])}
+                )
+                if item.id in stage_overrides
+                else item
+                for item in tasks
+            ]
 
         if skill_tools is not None:
             allowed = set(skill_tools)
@@ -246,6 +296,8 @@ class CollaborationCoordinator:
         if tool_call.name not in task.tools:
             return False
         if tool_call.name != "apply_patch":
+            return True
+        if task.id in {"evolve-mutate", "evolve-verify"}:
             return True
         dry_run = bool(tool_call.arguments.get("dry_run", True))
         if task.id == "patch-propose":

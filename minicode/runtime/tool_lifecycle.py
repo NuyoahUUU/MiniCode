@@ -75,16 +75,26 @@ class RunToolCallLifecycle:
             )
         )
 
-    def started(self, tool_call_id: str) -> None:
+    def started(self, tool_call_id: str) -> bool:
+        """Persist the STARTED boundary and report whether it became durable.
+
+        The ledger is the authority on tool-execution intent. If its STARTED
+        transition cannot be persisted before the tool runs, a crash would
+        leave no durable evidence that a side effect may have occurred, so the
+        caller must not execute a side-effecting tool.
+        """
         record = self.context.tool_calls.mark_started(tool_call_id)
         self._started_monotonic_ns[tool_call_id] = self.trace.clock.monotonic_ns()
+        durable = False
         try:
             self.trace.record_projection(project_tool_call(record))
         finally:
-            self.checkpoints.checkpoint(
+            checkpoint = self.checkpoints.checkpoint(
                 self.context,
                 CheckpointBoundary.TOOL_STARTED,
             )
+            durable = checkpoint is not None
+        return durable
 
     def rejected(
         self,

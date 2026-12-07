@@ -1,0 +1,119 @@
+{
+  "LIVE_PILOT_READY": "NOT_READY",
+  "checks": {
+    "HOST_FILESYSTEM_ISOLATED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "未选择不可变的 Sandbox 镜像"
+    },
+    "PROVIDER_SECRETS_ISOLATED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "未选择不可变的 Sandbox 镜像"
+    },
+    "NETWORK_POLICY_ENFORCED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "未选择不可变的 Sandbox 镜像"
+    },
+    "MODEL_CALL_LIMIT_ENFORCED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/budget.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 63
+    },
+    "TOKEN_BUDGET_ENFORCED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "本次证据失败或尚未核定；配置不能代替执行证据"
+    },
+    "TOKEN_BUDGET_MECHANISM_VERIFIED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/budget.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 63
+    },
+    "EXPERIMENT_BUDGET_ENFORCED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/budget.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 63
+    },
+    "COST_LIMIT_CONFIGURED": {
+      "status": "FAIL",
+      "evidence": "本次证据失败或尚未核定；配置不能代替执行证据"
+    },
+    "OFFLINE_PLAN_NOT_EXPOSED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/isolation.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 70
+    },
+    "INDEPENDENT_ORACLE_VERIFIED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/sandbox.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 18
+    },
+    "EXPERIMENT_ARMS_ISOLATED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/isolation.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 70
+    },
+    "LEDGER_RECOVERY_VERIFIED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/budget.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 63
+    },
+    "PILOT_REGRESSION_PASSED": {
+      "evidence": "本次固定专项检查集；完整 CI 单独执行",
+      "status": "PASS"
+    },
+    "VALIDATION_INPUTS_VERIFIED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/isolation.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 70
+    },
+    "PROVIDER_SPENDING_CAP_VERIFIED": {
+      "status": "NOT_APPLICABLE",
+      "evidence": "本配置仅要求本地保守费用准入，不声称绝对账单硬上限"
+    },
+    "PROVIDER_PARAMETERS_CONFIGURED": {
+      "status": "FAIL",
+      "evidence": "provider_model_missing_or_invalid"
+    },
+    "PROVIDER_USAGE_VERIFIED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "provider_usage_contract_missing"
+    },
+    "CI_REGRESSION_PASSED": {
+      "status": "NOT_RUN",
+      "evidence": "完整回归属于常规 CI；Pilot 不执行 HELD_OUT_TEST"
+    },
+    "PILOT_AUTHORIZED": {
+      "status": "FAIL",
+      "evidence": "显式付费授权开关"
+    }
+  },
+  "CODE_PREFLIGHT": "NOT_VERIFIED",
+  "blockers": [
+    "HOST_FILESYSTEM_ISOLATED",
+    "PROVIDER_SECRETS_ISOLATED",
+    "NETWORK_POLICY_ENFORCED",
+    "TOKEN_BUDGET_ENFORCED",
+    "COST_LIMIT_CONFIGURED",
+    "PROVIDER_PARAMETERS_CONFIGURED",
+    "PROVIDER_USAGE_VERIFIED",
+    "PILOT_AUTHORIZED"
+  ],
+  "authorized": false,
+  "paid_requests_sent": 0,
+  "billed_cost_guaranteed": false,
+  "evidence_binding": {
+    "config_sha256": "b50f2cc38613866c3e855a90675e48f2ab0deaa13c167190b7de4bfa1f355c96",
+    "legacy_include_ci_requested": false,
+    "scope": "VALIDATION_ONLY_NO_REFERENCE_PLANS",
+    "source_sha256": "3f5ce5bdf211ef62cf768e5cf5a2d3efc83f05a2e3f32685f614c1c5d0c20132",
+    "validation_view_sha256": "ac721ac4cea02f886df60b1c07e43d470b023e113d1d056fa61cdd6c1047420b"
+  },
+  "note": "复用本轮同源码机制证据；配置结论重新计算，不代表独立重跑。配置文件摘要另见冻结基线。"
+}

@@ -1,0 +1,52 @@
+{
+  "frozen": {
+    "checked": 137,
+    "changed": []
+  },
+  "source": {
+    "checked": 271,
+    "changed": []
+  },
+  "junit": {
+    "adapters.xml": {
+      "tests": 50,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "evidence-integrity.xml": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "checker/isolation.xml": {
+      "tests": 37,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "checker/sandbox.xml": {
+      "tests": 14,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "checker/budget.xml": {
+      "tests": 62,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  },
+  "junit_tests": 165,
+  "pilot_authorized": {
+    "smoke-v1.json": false,
+    "validation-v1.json": false
+  },
+  "real_api_key_found_in_delivery": false,
+  "paid_provider_requests_sent": 0,
+  "full_ci_rerun": false,
+  "held_out_executed_this_round": false,
+  "report_exists": true
+}

@@ -1,0 +1,121 @@
+{
+  "CODE_PREFLIGHT": "PASS",
+  "LIVE_PILOT_READY": "NOT_READY",
+  "authorized": false,
+  "billed_cost_guaranteed": false,
+  "blockers": [
+    "TOKEN_BUDGET_ENFORCED",
+    "COST_LIMIT_CONFIGURED",
+    "PROVIDER_PARAMETERS_CONFIGURED",
+    "PROVIDER_USAGE_VERIFIED",
+    "PILOT_AUTHORIZED"
+  ],
+  "checks": {
+    "CI_REGRESSION_PASSED": {
+      "evidence": "完整回归属于常规 CI；Pilot 不执行 HELD_OUT_TEST",
+      "status": "NOT_RUN"
+    },
+    "COST_LIMIT_CONFIGURED": {
+      "evidence": "complete_supported_price_snapshot_required",
+      "status": "FAIL"
+    },
+    "EXPERIMENT_ARMS_ISOLATED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/isolation.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 70
+    },
+    "EXPERIMENT_BUDGET_ENFORCED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/budget.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 63
+    },
+    "HOST_FILESYSTEM_ISOLATED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/sandbox.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 18
+    },
+    "INDEPENDENT_ORACLE_VERIFIED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/sandbox.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 18
+    },
+    "LEDGER_RECOVERY_VERIFIED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/budget.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 63
+    },
+    "MODEL_CALL_LIMIT_ENFORCED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/budget.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 63
+    },
+    "NETWORK_POLICY_ENFORCED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/sandbox.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 18
+    },
+    "OFFLINE_PLAN_NOT_EXPOSED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/isolation.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 70
+    },
+    "PILOT_AUTHORIZED": {
+      "evidence": "显式付费授权开关",
+      "status": "FAIL"
+    },
+    "PILOT_REGRESSION_PASSED": {
+      "evidence": "本次固定专项检查集；完整 CI 单独执行",
+      "status": "PASS"
+    },
+    "PROVIDER_PARAMETERS_CONFIGURED": {
+      "evidence": "provider_model_missing_or_invalid",
+      "status": "FAIL"
+    },
+    "PROVIDER_SECRETS_ISOLATED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/sandbox.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 18
+    },
+    "PROVIDER_SPENDING_CAP_VERIFIED": {
+      "evidence": "本配置仅要求本地保守费用准入，不声称绝对账单硬上限",
+      "status": "NOT_APPLICABLE"
+    },
+    "PROVIDER_USAGE_VERIFIED": {
+      "evidence": "provider_usage_contract_missing",
+      "status": "NOT_VERIFIED"
+    },
+    "TOKEN_BUDGET_ENFORCED": {
+      "evidence": "Provider 请求输入上界尚未核定",
+      "status": "NOT_VERIFIED"
+    },
+    "TOKEN_BUDGET_MECHANISM_VERIFIED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/budget.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 63
+    },
+    "VALIDATION_INPUTS_VERIFIED": {
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-freeze-20261016/admission/isolation.xml",
+      "skipped": 0,
+      "status": "PASS",
+      "test_count": 70
+    }
+  },
+  "evidence_binding": {
+    "config_sha256": "cd2fdd110451ed61f86b8bd8fa889a070de4752bead37ac37043c059ed325529",
+    "legacy_include_ci_requested": false,
+    "scope": "VALIDATION_ONLY_NO_REFERENCE_PLANS",
+    "source_sha256": "3f5ce5bdf211ef62cf768e5cf5a2d3efc83f05a2e3f32685f614c1c5d0c20132",
+    "validation_view_sha256": "ac721ac4cea02f886df60b1c07e43d470b023e113d1d056fa61cdd6c1047420b"
+  },
+  "paid_requests_sent": 0
+}

@@ -1,0 +1,6 @@
+{
+  "exit_code": 4,
+  "error": "report_output_parent_unsafe",
+  "reason": "output parent memory/ did not exist; unchanged report writer requires an existing safe parent",
+  "code_changed": false
+}

@@ -8,8 +8,12 @@ entry point without becoming the only place where orchestration is visible.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Sequence
+
+if TYPE_CHECKING:
+    from minicode.harness.spec import PromptPolicy
 
 from minicode.agent.models import AgentStep, ToolResult
 from minicode.agent.state import RunState, RunStatus, new_run_id
@@ -148,6 +152,38 @@ class ContextRequestSnapshot:
     truncated: bool
 
 
+class MemoryRetrievalStrategy(StrEnum):
+    """How the Agent decides whether to retrieve project Memory.
+
+    ``SKILL_GATED`` is the production default: Memory is retrieved only when a
+    Skill was selected, so an unmatched task retrieves nothing.
+    ``PROJECT_SCOPED`` is an experimental alternative that retrieves project
+    Memory independently of Skill selection. It exists so the coupling can be
+    measured; it is not the default and must not become one without
+    independent evidence that it improves outcomes.
+    """
+
+    SKILL_GATED = "SKILL_GATED"
+    PROJECT_SCOPED = "PROJECT_SCOPED"
+
+
+def retrieve_memories(
+    *,
+    memory_store,
+    task: str,
+    skill_selected: bool,
+    strategy: MemoryRetrievalStrategy = MemoryRetrievalStrategy.SKILL_GATED,
+    limit: int = 5,
+    scope: str = "project",
+) -> list[Any]:
+    """Retrieve Memory under an explicit, testable selection strategy."""
+    if memory_store is None:
+        return []
+    if strategy is MemoryRetrievalStrategy.SKILL_GATED and not skill_selected:
+        return []
+    return memory_store.search_memory(task, limit=limit, scope=scope)
+
+
 class ContextSkillCoordinator:
     """Build Context through the existing Resolver/Budgeter/PromptBuilder path."""
 
@@ -162,6 +198,10 @@ class ContextSkillCoordinator:
         memory_store,
         selected_at_step: int,
         selection_source: str | None = None,
+        memory_retrieval_strategy: MemoryRetrievalStrategy = (
+            MemoryRetrievalStrategy.SKILL_GATED
+        ),
+        memory_retrieval_limit: int = 5,
     ) -> dict[str, Any]:
         """Apply one route through the existing RunContext authority."""
         if result.selected_skill is not None:
@@ -192,10 +232,12 @@ class ContextSkillCoordinator:
             selected_skill=selected,
             skill_tools=authorized if selected is not None else None,
         )
-        retrieved = (
-            memory_store.search_memory(task, limit=5, scope="project")
-            if selected is not None
-            else []
+        retrieved = retrieve_memories(
+            memory_store=memory_store,
+            task=task,
+            skill_selected=selected is not None,
+            strategy=memory_retrieval_strategy,
+            limit=memory_retrieval_limit,
         )
         memories = [
             {
@@ -232,11 +274,12 @@ class ContextSkillCoordinator:
         approved: bool,
         collaboration_plan: dict[str, Any] | None,
         skill_catalog: list[dict[str, str]],
+        prompt_policy: PromptPolicy | None = None,
     ) -> ContextRequestSnapshot:
         candidates = ContextResolver().resolve(
             task=task,
             workspace=workspace,
-            base_system_prompt=BaseSystemPromptProvider().load(),
+            base_system_prompt=BaseSystemPromptProvider().load(prompt_policy),
             project_rules=project_rules,
             runtime_security_policy=(
                 "Runtime SecurityPolicy, Collaboration review, "

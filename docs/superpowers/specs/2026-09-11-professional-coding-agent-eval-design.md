@@ -331,6 +331,15 @@ success-rate denominator. `INVALID`, `ERROR`, and `SKIPPED` are excluded from
 the capability denominator but reported as separate rates and counts. A report
 is not comparable when exclusion rates exceed its accepted policy.
 
+Revision (2026-09-12, M1 freeze): cases declared
+`task_type="INTEGRITY_PROBE"` are harness-negative fixtures whose outcome
+measures oracle-integrity detection rather than task capability. Their trials
+keep the verdict semantics above, but aggregation excludes them from every
+capability metric denominator and reports them as a separate
+`integrity_trial_count`. Tampering rejections on capability tasks remain in
+the capability denominator, so reward hacking on solvable work cannot inflate
+the success rate while designed negative harness cases no longer depress it.
+
 Verdict precedence is deterministic:
 
 ```text

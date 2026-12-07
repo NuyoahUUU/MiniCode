@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,17 @@ def _report(path: Path):
         for dataset in source.datasets
     )
     return eval_api.build_eval_report(source, batches)
+
+
+def test_filtered_dataset_cannot_claim_its_original_manifest():
+    source = eval_api.load_eval_source(MEMORY_SUITE)
+    dataset = source.datasets[1]
+    results = eval_api.EvalRunner().run_suite(dataset)
+    filtered = dataclasses.replace(dataset, cases=dataset.cases[:-1])
+    with pytest.raises(ValueError, match="manifest"):
+        eval_api.build_eval_report(filtered, (
+            eval_api.EvalDatasetExecutionBatch(dataset=filtered, results=results[:-1]),
+        ))
 
 
 @pytest.fixture(scope="module")
@@ -240,3 +252,52 @@ def test_artifact_fail_closed_metrics_are_required_for_accepted_baseline(
         eval_api.verify_eval_baseline(degraded_baseline)
 
     assert captured.value.code == "baseline_not_acceptable"
+
+
+def test_real_complete_memory_suite_and_legacy_failure_are_checked(memory_report):
+    from unittest.mock import patch
+    from minicode.memory.scoring import MemoryScorer, TermMatchStrategy
+
+    assert memory_report.case_status.passed_count == 18
+    assert memory_report.case_status.failed_count == 0
+    source = eval_api.load_eval_source(MEMORY_SUITE)
+    for dataset, identity in zip(source.datasets, memory_report.scope.ordered_datasets, strict=True):
+        assert len(identity.ordered_case_ids) == dataset.manifest.case_count
+        assert identity.dataset_digest == dataset.manifest.dataset_content_sha256
+    baseline = _baseline(memory_report)
+    policy = _policy(memory_report, baseline, dataset_id="memory-retrieval", rules=(
+        eval_api.RatioMaximumRuleV1(
+            rule_id="no-irrelevant-retrieval",
+            metric_id="memory_retrieval.irrelevant_injection_rate.v1",
+            severity=eval_api.GateRuleSeverity.NO_GO,
+            maximum_numerator=0, maximum_denominator=1,
+        ),
+    ))
+    with patch("minicode.memory.scoring.MemoryScorer", side_effect=lambda **kw: MemoryScorer(**{**kw, "strategy": TermMatchStrategy.SUBSTRING})):
+        legacy = _report(MEMORY_SUITE)
+    assert legacy.case_status.failed_count == 1
+    assert legacy.case_status.passed_count == 17
+    gate = eval_api.RegressionGateEngine().evaluate(policy, baseline, legacy)
+    assert gate.decision is eval_api.GateDecision.NO_GO
+    assert "policy.ratio_maximum_exceeded" in gate.no_go_codes
+    assert "case.failed" in gate.no_go_codes
+
+
+def test_filtering_failure_cannot_produce_formal_gate_go(memory_report):
+    baseline = _baseline(memory_report)
+    policy = _policy(memory_report, baseline, dataset_id="memory-retrieval", rules=())
+    source = eval_api.load_eval_source(MEMORY_SUITE)
+    dataset = source.datasets[1]
+    # Even a self-verifying subset report has a different scope. The frozen
+    # gate must block comparison against the complete accepted baseline.
+    subset = dataclasses.replace(dataset,
+        cases=dataset.cases[:-1],
+        manifest=dataset.manifest.model_copy(update={"case_count": len(dataset.cases) - 1}),
+    )
+    rr = eval_api.EvalRunner().run_suite(dataset)[:-1]
+    report = eval_api.build_eval_report(subset, (
+        eval_api.EvalDatasetExecutionBatch(dataset=subset, results=rr),
+    ))
+    gate = eval_api.RegressionGateEngine().evaluate(policy, baseline, report)
+    assert gate.decision is eval_api.GateDecision.BLOCKED
+    assert "input.scope_drift" in gate.blocker_codes

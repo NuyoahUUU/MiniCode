@@ -1,0 +1,35 @@
+{
+  "head": "ffe0b136ec76f8e304b367fb6d5c46dd098157ca",
+  "branch": "release/v1",
+  "head_unchanged": true,
+  "index_unchanged": true,
+  "checked_existing_frozen_files": 137,
+  "frozen_files_changed": [],
+  "checked_source_files": 278,
+  "source_files_changed": [],
+  "git_diff_check": {
+    "status": "PASS",
+    "exit_code": 0,
+    "output": ""
+  },
+  "authorized": false,
+  "paid_requests_sent": 0,
+  "held_out_tasks_executed": 0,
+  "full_pytest": "NOT_RUN",
+  "make_ci": "NOT_RUN",
+  "current_status_porcelain": " M AGENTS.md\n M Makefile\n M README.md\n M docs/README.md\n M docs/architecture/runtime-state-and-checkpoints.md\n M docs/superpowers/specs/2026-09-11-professional-coding-agent-eval-design.md\n M minicode/agent/coordinators.py\n M minicode/agent/loop.py\n M minicode/agent/tool_executor.py\n M minicode/cli.py\nMM minicode/eval/__init__.py\n M minicode/eval/adapters.py\nAM minicode/eval/coding_contracts.py\nM  minicode/eval/contracts.py\n M minicode/eval/dataset_loader.py\n M minicode/eval/evidence.py\n M minicode/eval/fixtures.py\n M minicode/eval/memory_adapters.py\n M minicode/eval/metrics.py\n M minicode/eval/quality.py\n M minicode/eval/report.py\n M minicode/eval/runner.py\n M minicode/execution/gateway.py\n M minicode/execution/models.py\n M minicode/llm/claude.py\n M minicode/llm/kimi.py\n M minicode/memory/conversation.py\n M minicode/memory/scoring.py\n M minicode/memory/store.py\n M minicode/runtime/tool_ledger.py\n M minicode/runtime/tool_lifecycle.py\n M minicode/tools/registry.py\n M tests/test_conversation_memory.py\nA  tests/test_eval_coding_contracts.py\nM  tests/test_eval_dataset_loader.py\n M tests/test_eval_execution_integration.py\n M tests/test_eval_memory_suite.py\n M tests/test_eval_p1c3_gate.py\n M tests/test_eval_quality_baseline.py\n?? .github/\n?? artifacts/\n?? docker/\n?? docs/GETTING_STARTED.md\n?? docs/architecture/coding-benchmark-v2.md\n?? docs/architecture/crash-consistency.md\n?? docs/architecture/live-pilot-configuration-audit-2026-10-15.md\n?? docs/architecture/live-pilot-engineering-freeze-2026-10-16.md\n?? docs/architecture/live-pilot-preflight-fix-2026-10-16.md\n?? docs/architecture/memory-utility.md\n?? docs/architecture/phase22-memory-quality-report.md\n?? docs/architecture/phase23-memory-conflict-and-experiment-report.md\n?? docs/architecture/phase24-coding-benchmark-and-experiment-report.md\n?? docs/architecture/phase25-acceptance-report.md\n?? docs/architecture/phase25-budget-and-live-pilot.md\n?? docs/architecture/phase26-acceptance-report.md\n?? docs/architecture/phase26-isolation-and-budget.md\n?? docs/superpowers/plans/\n?? evals/datasets/coding-task-v1/\n?? evals/datasets/coding-task-v2/\n?? evals/gates/\n?? evals/pilots/\n?? minicode/eval/coding_benchmark_v2.py\n?? minicode/eval/coding_budget_audit.py\n?? minicode/eval/coding_experiment_protocol.py\n?? minicode/eval/coding_fixtures.py\n?? minicode/eval/coding_gate.py\n?? minicode/eval/coding_oracle.py\n?? minicode/eval/coding_pilot.py\n?? minicode/eval/coding_report.py\n?? minicode/eval/coding_verdict.py\n?? minicode/eval/isolated_oracle.py\n?? minicode/eval/isolated_oracle_worker.py\n?? minicode/eval/live_readiness.py\n?? minicode/eval/memory_conflict.py\n?? minicode/eval/memory_conflict_benchmark.py\n?? minicode/eval/memory_match_ab.py\n?? minicode/eval/memory_utility.py\n?? minicode/eval/pilot_execution.py\n?? minicode/eval/pilot_inputs.py\n?? minicode/eval/pilot_test_guard.py\n?? minicode/eval/provider_preflight.py\n?? minicode/execution/container.py\n?? minicode/execution/container_supervisor.py\n?? minicode/execution/container_worker.py\n?? minicode/llm/budgeted.py\n?? minicode/runtime/budget.py\n?? minicode/runtime/experiment_budget.py\n?? minicode/runtime/model_resources.py\n?? tests/test_budget_provider_gateway.py\n?? tests/test_container_sandbox.py\n?? tests/test_eval_coding_benchmark_v2.py\n?? tests/test_eval_coding_budget_audit.py\n?? tests/test_eval_coding_cli.py\n?? tests/test_eval_coding_determinism.py\n?? tests/test_eval_coding_evidence_trust.py\n?? tests/test_eval_coding_experiment_protocol.py\n?? tests/test_eval_coding_fixtures.py\n?? tests/test_eval_coding_gate.py\n?? tests/test_eval_coding_oracle.py\n?? tests/test_eval_coding_report.py\n?? tests/test_eval_coding_verdict.py\n?? tests/test_eval_memory_conflict_assessment.py\n?? tests/test_eval_memory_conflict_ranking.py\n?? tests/test_eval_memory_experiment_preparation.py\n?? tests/test_eval_memory_injection_classification.py\n?? tests/test_eval_memory_injection_trace.py\n?? tests/test_eval_memory_match_coverage.py\n?? tests/test_eval_memory_match_metrics.py\n?? tests/test_eval_memory_match_strategy.py\n?? tests/test_eval_memory_project_isolation.py\n?? tests/test_eval_memory_quality.py\n?? tests/test_eval_memory_quality_eligibility.py\n?? tests/test_eval_memory_retrieval_integrity.py\n?? tests/test_eval_memory_utility_cli.py\n?? tests/test_eval_memory_utility_experiment.py\n?? tests/test_eval_memory_utility_metrics.py\n?? tests/test_eval_phase25_pilot.py\n?? tests/test_eval_phase25_runtime.py\n?? tests/test_experiment_budget.py\n?? tests/test_isolated_oracle.py\n?? tests/test_live_pilot_preflight.py\n?? tests/test_memory_phase22_matching.py\n?? tests/test_phase26_pilot.py\n?? tests/test_pilot_validation_boundary.py\n?? tests/test_runtime_crash_consistency.py\n?? tests/test_runtime_trial_budget.py\n",
+  "new_versionable_files": [
+    "docker/sandbox/local-validation-v1.json",
+    "docs/architecture/live-pilot-engineering-freeze-2026-10-16.md"
+  ],
+  "edited_existing_documents": [
+    "docs/README.md"
+  ],
+  "delivered_file_sha256": {
+    "docker/sandbox/local-validation-v1.json": "9b8b292b9d34b82a8be854f687b0b435f7d29e0583dafe6e5863345e0a48b1bb",
+    "docs/architecture/live-pilot-engineering-freeze-2026-10-16.md": "d09ba7a3808a112079518ba51c76815b2d5dbbdeacdd67bae67bab092bda3890",
+    "docs/README.md": "c960f0780f0d782dca1e0e51065c1fddb41d594ecfe881eeb32ce8a4354c3301"
+  },
+  "remaining_sandbox_container_ids": [],
+  "report_local_links_verified": true
+}

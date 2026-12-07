@@ -1,0 +1,168 @@
+name: minicode-ci
+
+# Deterministic PR gate: full offline test regression plus the frozen
+# coding-task-v1 eval baseline gate. No live provider, no API keys, no cost.
+
+on:
+  pull_request:
+    branches: [main, release/v1]
+  push:
+    branches: [main, release/v1]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install project (editable + dev dependencies)
+        run: python -m pip install -e ".[dev]"
+
+      - name: Assert offline LLM configuration (rule_based, no keys)
+        run: |
+          python -m minicode llm status | grep "Enabled: false"
+
+      - name: Byte-compile smoke check
+        run: python -m compileall -q minicode tests
+
+      - name: CLI smoke check
+        run: python -m minicode --help
+
+      - name: Targeted Eval tests
+        run: python -m pytest tests/test_eval_*.py
+
+      - name: Full deterministic regression
+        run: python -m pytest
+
+  coding-eval-gate:
+    name: Coding Eval Gate (coding-task-v1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install project (editable + dev dependencies)
+        run: python -m pip install -e ".[dev]"
+
+      - name: Assert offline LLM configuration (rule_based, no keys)
+        run: |
+          python -m minicode llm status | grep "Enabled: false"
+
+      # The report/gate writers require the output parent directories to
+      # exist, publish atomically with no-replace semantics, and canonicalize
+      # the workspace through its physical path. A fresh mktemp directory per
+      # run keeps those contracts intact without special-casing any platform.
+      - name: Prepare clean eval output workspace
+        run: |
+          set -euo pipefail
+          eval_workspace="$(mktemp -d)"
+          eval_workspace="$(cd "$eval_workspace" && pwd -P)"
+          mkdir -p "$eval_workspace/reports" "$eval_workspace/gates"
+          echo "EVAL_WORKSPACE=$eval_workspace" >> "$GITHUB_ENV"
+          echo "Coding eval workspace: $eval_workspace"
+
+      - name: Coding regression (deterministic, offline)
+        run: |
+          python -m minicode eval coding-regression evals/datasets/coding-task-v1/manifest.json \
+            --workspace "$EVAL_WORKSPACE" --output reports/coding.json
+
+      - name: Verify coding report
+        run: python -m minicode eval verify-report "$EVAL_WORKSPACE/reports/coding.json"
+
+      # Exit codes are part of the CLI contract: GO=0, NO_GO=20, BLOCKED=30.
+      # A non-zero exit fails this step, so the gate decision maps directly
+      # onto the CI result without any shell-level tolerance.
+      - name: Coding gate against frozen baseline
+        run: |
+          python -m minicode eval coding-gate "$EVAL_WORKSPACE/reports/coding.json" \
+            --policy evals/gates/coding-task-v1/policy.json \
+            --baseline evals/gates/coding-task-v1/baseline.json \
+            --workspace "$EVAL_WORKSPACE" --output gates/gate-result.json
+
+      - name: Verify coding gate result
+        run: python -m minicode eval verify-coding-gate-result "$EVAL_WORKSPACE/gates/gate-result.json"
+
+      # coding-task-v2 is the larger benchmark used for the Memory ON/OFF
+      # experiment. It runs the same deterministic pipeline as v1 and holds
+      # its own frozen baseline, so a regression in either task set fails CI
+      # without either one overwriting the other's accepted state.
+      - name: Coding regression (coding-task-v2, deterministic, offline)
+        run: |
+          python -m minicode eval coding-regression evals/datasets/coding-task-v2/manifest.json \
+            --workspace "$EVAL_WORKSPACE" --output reports/coding-v2.json
+
+      - name: Verify coding-task-v2 report
+        run: python -m minicode eval verify-report "$EVAL_WORKSPACE/reports/coding-v2.json"
+
+      - name: Coding-task-v2 gate against frozen baseline
+        run: |
+          python -m minicode eval coding-gate "$EVAL_WORKSPACE/reports/coding-v2.json" \
+            --policy evals/gates/coding-task-v2/policy.json \
+            --baseline evals/gates/coding-task-v2/baseline.json \
+            --workspace "$EVAL_WORKSPACE" --output gates/gate-result-v2.json
+
+      - name: Verify coding-task-v2 gate result
+        run: python -m minicode eval verify-coding-gate-result "$EVAL_WORKSPACE/gates/gate-result-v2.json"
+
+      # The benchmark audit is offline and provider-free. It validates every
+      # task's oracle and records which declared budgets the runner actually
+      # enforces, so a gap stays visible instead of being rediscovered during
+      # a paid run.
+      - name: Benchmark oracle validation (coding-task-v2)
+        run: |
+          python -m minicode eval coding-benchmark-validate evals/datasets/coding-task-v2/manifest.json \
+            --workspace "$EVAL_WORKSPACE" --output reports/benchmark-validation.json
+
+      - name: Budget enforcement audit (coding-task-v2)
+        run: |
+          python -m minicode eval coding-budget-audit evals/datasets/coding-task-v2/manifest.json \
+            --workspace "$EVAL_WORKSPACE" --output reports/budget-audit.json
+
+      - name: Memory experiment protocol (frozen, offline)
+        run: |
+          python -m minicode eval memory-experiment-protocol evals/datasets/coding-task-v2/manifest.json \
+            --workspace "$EVAL_WORKSPACE" --output reports/memory-protocol.json
+
+      - name: Upload coding eval evidence
+        if: always() && env.EVAL_WORKSPACE != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: coding-eval-evidence
+          path: |
+            ${{ env.EVAL_WORKSPACE }}/reports/coding.json
+            ${{ env.EVAL_WORKSPACE }}/gates/gate-result.json
+            ${{ env.EVAL_WORKSPACE }}/reports/coding-v2.json
+            ${{ env.EVAL_WORKSPACE }}/gates/gate-result-v2.json
+            ${{ env.EVAL_WORKSPACE }}/reports/benchmark-validation.json
+            ${{ env.EVAL_WORKSPACE }}/reports/budget-audit.json
+            ${{ env.EVAL_WORKSPACE }}/reports/memory-protocol.json
+          if-no-files-found: ignore

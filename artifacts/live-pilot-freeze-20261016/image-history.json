@@ -1,0 +1,138 @@
+[
+  {
+    "Comment": "",
+    "CreatedAt": "2026-10-15T20:40:15+08:00",
+    "CreatedBy": "/bin/sh -c #(nop) COPY file:088a9eb4333c0cf2e124c62254488d116ff5df64d172947145ca1d049a9dc7a6 in /usr/local/lib/python3.12/site-packages/minicode/eval/isolated_oracle_worker.py ",
+    "CreatedSince": "25 hours ago",
+    "ID": "sha256:bfaf70af89b2569b3fe3e207d1cbab7ac1e440bd5d34b1a4e53da38fdb4ccfc2",
+    "Size": "1.16kB"
+  },
+  {
+    "Comment": "",
+    "CreatedAt": "2026-10-15T20:36:31+08:00",
+    "CreatedBy": "/bin/sh -c #(nop) WORKDIR /workspace",
+    "CreatedSince": "25 hours ago",
+    "ID": "sha256:faef455588b3ff51c8330d8dc23f129487d8e96a994ddce4828d3447369f6b26",
+    "Size": "0B"
+  },
+  {
+    "Comment": "",
+    "CreatedAt": "2026-10-15T20:36:31+08:00",
+    "CreatedBy": "/bin/sh -c #(nop)  USER 65534:65534",
+    "CreatedSince": "25 hours ago",
+    "ID": "sha256:4ec390c5b589a2f741812916672feab689de5ed6a0165c34dd29125c617327e6",
+    "Size": "0B"
+  },
+  {
+    "Comment": "",
+    "CreatedAt": "2026-10-15T20:36:31+08:00",
+    "CreatedBy": "/bin/sh -c python -c \"import shutil,site; shutil.copytree('/opt/minicode/minicode',site.getsitepackages()[0]+'/minicode')\" && rm -rf /opt/minicode",
+    "CreatedSince": "25 hours ago",
+    "ID": "sha256:47cf989fd91ff967abd1dc75bee3a1017bd2289ff913b21034e4ec84be01c35a",
+    "Size": "933kB"
+  },
+  {
+    "Comment": "",
+    "CreatedAt": "2026-10-15T20:36:31+08:00",
+    "CreatedBy": "/bin/sh -c #(nop)  ENV PYTHONPATH=/opt/minicode",
+    "CreatedSince": "25 hours ago",
+    "ID": "sha256:b111013884cc6e11ebd7a6a25b0c8130c5eef46c2ad04d2925a68feabe546761",
+    "Size": "0B"
+  },
+  {
+    "Comment": "",
+    "CreatedAt": "2026-10-15T20:36:31+08:00",
+    "CreatedBy": "/bin/sh -c #(nop) COPY dir:5bfe8a3426c83a8c8e02b19195b3ceb2c0d4ad0d093a5b79795c59289688f0bf in /opt/minicode/minicode ",
+    "CreatedSince": "25 hours ago",
+    "ID": "sha256:b9e20635056dc3c722ee296902ea8da9182030cd2838b51bae6fed8bbe3141d2",
+    "Size": "933kB"
+  },
+  {
+    "Comment": "",
+    "CreatedAt": "2026-10-15T20:36:31+08:00",
+    "CreatedBy": "/bin/sh -c python -m pip install --no-cache-dir pytest==8.4.2 pydantic==2.12.3 typer==0.20.0",
+    "CreatedSince": "25 hours ago",
+    "ID": "sha256:aa184e03a6162a8129824e3cef3b7141c1c60462b50c59a3f84dee6845656c06",
+    "Size": "34.6MB"
+  },
+  {
+    "Comment": "buildkit.dockerfile.v0",
+    "CreatedAt": "2026-08-25T09:20:19+08:00",
+    "CreatedBy": "CMD [\"python3\"]",
+    "CreatedSince": "7 weeks ago",
+    "ID": "sha256:72a58063c7563c5c64052da2becebce3f25b60055cb351b668c4e2df9153702c",
+    "Size": "0B"
+  },
+  {
+    "Comment": "buildkit.dockerfile.v0",
+    "CreatedAt": "2026-08-25T09:20:19+08:00",
+    "CreatedBy": "RUN /bin/sh -c set -eux;  for src in idle3 pip3 pydoc3 python3 python3-config; do   dst=\"$(echo \"$src\" | tr -d 3)\";   [ -s \"/usr/local/bin/$src\" ];   [ ! -e \"/usr/local/bin/$dst\" ];   ln -svT \"$src\" \"/usr/local/bin/$dst\";  done # buildkit",
+    "CreatedSince": "7 weeks ago",
+    "ID": "<missing>",
+    "Size": "36B"
+  },
+  {
+    "Comment": "buildkit.dockerfile.v0",
+    "CreatedAt": "2026-08-25T09:20:19+08:00",
+    "CreatedBy": "RUN /bin/sh -c set -eux;   savedAptMark=\"$(apt-mark showmanual)\";  apt-get update;  apt-get install -y --no-install-recommends   dpkg-dev   gcc   gnupg   libbluetooth-dev   libbz2-dev   libc6-dev   libdb-dev   libffi-dev   libgdbm-dev   liblzma-dev   libncursesw5-dev   libreadline-dev   libsqlite3-dev   libssl-dev   make   tk-dev   uuid-dev   wget   xz-utils   zlib1g-dev  ;   wget -O python.tar.xz \"https://www.python.org/ftp/python/${PYTHON_VERSION%%[a-z]*}/Python-$PYTHON_VERSION.tar.xz\";  echo \"$PYTHON_SHA256 *python.tar.xz\" | sha256sum -c -;  wget -O python.tar.xz.asc \"https://www.python.org/ftp/python/${PYTHON_VERSION%%[a-z]*}/Python-$PYTHON_VERSION.tar.xz.asc\";  GNUPGHOME=\"$(mktemp -d)\"; export GNUPGHOME;  gpg --batch --keyserver hkps://keys.openpgp.org --recv-keys \"$GPG_KEY\";  gpg --batch --verify python.tar.xz.asc python.tar.xz;  gpgconf --kill all;  rm -rf \"$GNUPGHOME\" python.tar.xz.asc;  mkdir -p /usr/src/python;  tar --extract --directory /usr/src/python --strip-components=1 --file python.tar.xz;  rm python.tar.xz;   cd /usr/src/python;  gnuArch=\"$(dpkg-architecture --query DEB_BUILD_GNU_TYPE)\";  ./configure   --build=\"$gnuArch\"   --enable-loadable-sqlite-extensions   --enable-optimizations   --enable-option-checking=fatal   --enable-shared   $(test \"${gnuArch%%-*}\" != 'riscv64' && echo '--with-lto')   --with-ensurepip  ;  nproc=\"$(nproc)\";  EXTRA_CFLAGS=\"$(dpkg-buildflags --get CFLAGS)\";  LDFLAGS=\"$(dpkg-buildflags --get LDFLAGS)\";  LDFLAGS=\"${LDFLAGS:-} -Wl,--strip-all\";  arch=\"$(dpkg --print-architecture)\"; arch=\"${arch##*-}\";  case \"$arch\" in   amd64|arm64)    EXTRA_CFLAGS=\"${EXTRA_CFLAGS:-} -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer\";    ;;   i386)    ;;   *)    EXTRA_CFLAGS=\"${EXTRA_CFLAGS:-} -fno-omit-frame-pointer\";    ;;  esac;  make -j \"$nproc\"   \"EXTRA_CFLAGS=${EXTRA_CFLAGS:-}\"   \"LDFLAGS=${LDFLAGS:-}\"  ;  rm python;  make -j \"$nproc\"   \"EXTRA_CFLAGS=${EXTRA_CFLAGS:-}\"   \"LDFLAGS=${LDFLAGS:-} -Wl,-rpath='\\$\\$ORIGIN/../lib'\"   python  ;  make install;   cd /;  rm -rf /usr/src/python;   find /usr/local -depth   \\(    \\( -type d -a \\( -name test -o -name tests -o -name idle_test \\) \\)    -o \\( -type f -a \\( -name '*.pyc' -o -name '*.pyo' -o -name 'libpython*.a' \\) \\)   \\) -exec rm -rf '{}' +  ;   ldconfig;   apt-mark auto '.*' > /dev/null;  apt-mark manual $savedAptMark;  find /usr/local -type f -executable -not \\( -name '*tkinter*' \\) -exec ldd '{}' ';'   | awk '/=>/ { so = $(NF-1); if (index(so, \"/usr/local/\") == 1) { next }; gsub(\"^/(usr/)?\", \"\", so); printf \"*%s\\n\", so }'   | sort -u   | xargs -rt dpkg-query --search   | awk 'sub(\":$\", \"\", $1) { print $1 }'   | sort -u   | xargs -r apt-mark manual  ;  apt-get purge -y --auto-remove -o APT::AutoRemove::RecommendsImportant=false;  apt-get dist-clean;   export PYTHONDONTWRITEBYTECODE=1;  python3 --version;  pip3 --version # buildkit",
+    "CreatedSince": "7 weeks ago",
+    "ID": "<missing>",
+    "Size": "36.8MB"
+  },
+  {
+    "Comment": "buildkit.dockerfile.v0",
+    "CreatedAt": "2026-08-25T09:11:04+08:00",
+    "CreatedBy": "ENV PYTHON_SHA256=5c8462af5790baf43a321a1559dbe0db06d1be4300fb85fb53c40060668e548a",
+    "CreatedSince": "7 weeks ago",
+    "ID": "<missing>",
+    "Size": "0B"
+  },
+  {
+    "Comment": "buildkit.dockerfile.v0",
+    "CreatedAt": "2026-08-25T09:11:04+08:00",
+    "CreatedBy": "ENV PYTHON_VERSION=3.12.14",
+    "CreatedSince": "7 weeks ago",
+    "ID": "<missing>",
+    "Size": "0B"
+  },
+  {
+    "Comment": "buildkit.dockerfile.v0",
+    "CreatedAt": "2026-08-25T09:11:04+08:00",
+    "CreatedBy": "ENV GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305",
+    "CreatedSince": "7 weeks ago",
+    "ID": "<missing>",
+    "Size": "0B"
+  },
+  {
+    "Comment": "buildkit.dockerfile.v0",
+    "CreatedAt": "2026-08-25T09:11:04+08:00",
+    "CreatedBy": "RUN /bin/sh -c set -eux;  apt-get update;  apt-get install -y --no-install-recommends   ca-certificates   netbase   tzdata  ;  apt-get dist-clean # buildkit",
+    "CreatedSince": "7 weeks ago",
+    "ID": "<missing>",
+    "Size": "3.81MB"
+  },
+  {
+    "Comment": "buildkit.dockerfile.v0",
+    "CreatedAt": "2026-08-25T09:11:04+08:00",
+    "CreatedBy": "ENV LANG=C.UTF-8",
+    "CreatedSince": "7 weeks ago",
+    "ID": "<missing>",
+    "Size": "0B"
+  },
+  {
+    "Comment": "buildkit.dockerfile.v0",
+    "CreatedAt": "2026-08-25T09:11:04+08:00",
+    "CreatedBy": "ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "CreatedSince": "7 weeks ago",
+    "ID": "<missing>",
+    "Size": "0B"
+  },
+  {
+    "Comment": "debuerreotype 0.17",
+    "CreatedAt": "2026-08-24T08:00:00+08:00",
+    "CreatedBy": "# debian.sh --arch 'amd64' out/ 'trixie' '@1787529600'",
+    "CreatedSince": "7 weeks ago",
+    "ID": "<missing>",
+    "Size": "78.6MB"
+  }
+]

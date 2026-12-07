@@ -198,14 +198,26 @@ a redacted `checkpoint_failed` Trace event, sets `checkpoint_degraded=true`, and
 preserves the original Agent/Tool result and in-memory ledger. Runtime does not
 retry the Tool, turn a failure into success, or replace the primary exception.
 
+The `TOOL_STARTED` boundary is the exception, because it is the durable evidence
+that a Tool may have produced side effects. If that save fails, a crash would
+leave no record that an effect-bearing action could have occurred, so the
+runtime fails closed: the side-effecting call is not invoked, the ledger
+receives the terminal `FAILED` record with error code
+`started_checkpoint_not_durable`, and the run cannot report success. Read-only
+calls carry no side effect to lose, so they may still execute while the
+durability loss stays visible as `checkpoint_degraded=true`. This bound also
+means the previously reachable crash window "STARTED not persisted, tool
+already ran, process died" no longer exists: recovery can never observe a
+side-effecting call whose STARTED boundary was silently dropped.
+
 Once `ToolExecutor` has returned a real `ToolResult`, analyzer, compressor,
 Agent-step, or Artifact-linking failures cannot leave that ToolCall in `STARTED`.
 The lifecycle records the known success/failure terminal state before propagating
 the post-processing exception and writing the run-failure checkpoint.
 
 The runtime does not claim that Tool execution and checkpoint persistence are one
-transaction. A crash between `TOOL_STARTED` and `TOOL_TERMINAL` is evidence for
-`UNKNOWN_EFFECT`, not proof of failure or safe retry.
+transaction. A crash between a durable `TOOL_STARTED` and `TOOL_TERMINAL` is
+evidence for `UNKNOWN_EFFECT`, not proof of failure or safe retry.
 
 ## 10. Security Invariants
 

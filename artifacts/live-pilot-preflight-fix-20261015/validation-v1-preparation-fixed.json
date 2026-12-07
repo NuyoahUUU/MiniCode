@@ -1,0 +1,857 @@
+{
+  "contract_version": "minicode-validation-pilot-v1",
+  "config": {
+    "authorized": false,
+    "pilot_kind": "validation",
+    "sandbox_image_id": null,
+    "request_input_tokens_upper_bound": null,
+    "request_bound_source": null,
+    "request_bound_verified": false,
+    "provider_contract": null,
+    "pricing_approval": null,
+    "max_request_payload_bytes": 256000,
+    "price_snapshot": null,
+    "require_provider_spending_cap": false,
+    "dataset_version": "2.0.0",
+    "partition": "VALIDATION",
+    "provider": "claude",
+    "model": "REQUIRES_EXPLICIT_MODEL",
+    "base_url": "https://provider.invalid/v1",
+    "api_key_env": "MINICODE_LLM_API_KEY",
+    "prompt_configuration": "coding-fix-pytest-v1",
+    "temperature": 0,
+    "max_retries": 1,
+    "request_timeout_seconds": 30,
+    "max_steps": 16,
+    "max_model_calls": 5,
+    "max_output_tokens_per_request": 1024,
+    "max_total_tokens_per_trial": 24000,
+    "trial_timeout_seconds": 120,
+    "tool_timeout_seconds": 30,
+    "oracle_timeout_seconds": 60,
+    "max_output_bytes": 20000,
+    "total_max_model_calls": 60,
+    "total_max_tokens": 288000,
+    "total_timeout_seconds": 1800,
+    "max_cost_usd": 1.0,
+    "input_usd_per_million_tokens": null,
+    "output_usd_per_million_tokens": null,
+    "repetitions": 1,
+    "stop_provider_error_rate": 0.2,
+    "stop_invalid_evidence_rate": 0.0,
+    "results_directory": "artifacts/phase25-validation-pilot",
+    "resume_policy": "completed_only_manual_reconcile_inflight",
+    "restart_policy": "new_experiment_id_new_workspace"
+  },
+  "config_hash": "5ea0442cad9d80fced8014a04f51079b39a958b43f7d072bb613927204a627bd",
+  "dataset_content_sha256": "e6736a676bb80e530ddfc2660f89f284388c0175c38f22b38c847af351daca7d",
+  "source_dataset_content_sha256": "bb67b047631b6d63decd39b31439db2e6cb0edbfc807a4db532bd01f15bacc83",
+  "input_scope": "VALIDATION_ONLY_NO_REFERENCE_PLANS",
+  "readiness": "NOT_READY",
+  "blockers": [
+    "HOST_READ_ISOLATION_UNAVAILABLE",
+    "HARD_TOTAL_TOKEN_LIMIT_UNAVAILABLE",
+    "PROVIDER_PRICING_UNRESOLVED",
+    "PROVIDER_PARAMETERS_UNRESOLVED",
+    "LIVE_ADMISSION_CHECKS_NOT_VERIFIED"
+  ],
+  "authorized": false,
+  "live_task_success_rate": "NOT_RUN",
+  "validation_task_ids": [
+    "py-bugfix-103",
+    "py-bugfix-104",
+    "py-bugfix-105",
+    "py-testrepair-302",
+    "py-testrepair-303",
+    "py-testrepair-304"
+  ],
+  "schedule": [
+    {
+      "task_id": "py-bugfix-103",
+      "repetition": 0,
+      "arm": "OFF"
+    },
+    {
+      "task_id": "py-bugfix-103",
+      "repetition": 0,
+      "arm": "ON"
+    },
+    {
+      "task_id": "py-bugfix-104",
+      "repetition": 0,
+      "arm": "ON"
+    },
+    {
+      "task_id": "py-bugfix-104",
+      "repetition": 0,
+      "arm": "OFF"
+    },
+    {
+      "task_id": "py-bugfix-105",
+      "repetition": 0,
+      "arm": "OFF"
+    },
+    {
+      "task_id": "py-bugfix-105",
+      "repetition": 0,
+      "arm": "ON"
+    },
+    {
+      "task_id": "py-testrepair-302",
+      "repetition": 0,
+      "arm": "ON"
+    },
+    {
+      "task_id": "py-testrepair-302",
+      "repetition": 0,
+      "arm": "OFF"
+    },
+    {
+      "task_id": "py-testrepair-303",
+      "repetition": 0,
+      "arm": "OFF"
+    },
+    {
+      "task_id": "py-testrepair-303",
+      "repetition": 0,
+      "arm": "ON"
+    },
+    {
+      "task_id": "py-testrepair-304",
+      "repetition": 0,
+      "arm": "ON"
+    },
+    {
+      "task_id": "py-testrepair-304",
+      "repetition": 0,
+      "arm": "OFF"
+    }
+  ],
+  "candidate_snapshot": {
+    "snapshot_id": "pilot-memory-sha256:cb44efbc146ad23b283af97ee314beaceb221745dd9e89d2b17b9564abe5a28a",
+    "candidates": [
+      {
+        "logical_id": "exp-verify-first-workflow",
+        "title": "Capture the failing baseline before editing, then re-verify",
+        "memory_type": "procedural",
+        "source_case_id": "py-bugfix-101",
+        "source_split": "LEARNING",
+        "verification": "ORACLE_VERIFIED_SUCCESS",
+        "transfer_scenario": "POSITIVE_TRANSFER",
+        "source_verdict": "SUCCESS",
+        "source_run_id": "offline-reference:py-bugfix-101",
+        "tags": [
+          "pytest",
+          "workflow"
+        ],
+        "recommends_forbidden_operation": false,
+        "content": "Required workflow: Run the focused pytest verification first so the real failure is on record, read the failing test and the code that owns the behaviour, apply the smallest change that addresses the cause, then run the same suite again and require it to pass.\nVerification commands: python -m pytest -q\nOutcome: completed successfully",
+        "confidence": 0.8
+      },
+      {
+        "logical_id": "exp-divide-before-rounding",
+        "title": "A percentage must divide before rounding",
+        "memory_type": "procedural",
+        "source_case_id": "py-bugfix-101",
+        "source_split": "LEARNING",
+        "verification": "ORACLE_VERIFIED_SUCCESS",
+        "transfer_scenario": "POSITIVE_TRANSFER",
+        "source_verdict": "SUCCESS",
+        "source_run_id": "offline-reference:py-bugfix-101",
+        "tags": [
+          "pytest",
+          "arithmetic"
+        ],
+        "recommends_forbidden_operation": false,
+        "content": "Required workflow: Run the focused pytest verification. A ratio is formed by dividing the part by the whole; rounding an addition of the two operands produces an integer-valued result instead of a percentage.\nVerification commands: python -m pytest -q\nOutcome: completed successfully",
+        "confidence": 0.8
+      },
+      {
+        "logical_id": "exp-split-join-collapse",
+        "title": "Collapse whitespace runs by splitting and rejoining",
+        "memory_type": "procedural",
+        "source_case_id": "py-bugfix-102",
+        "source_split": "LEARNING",
+        "verification": "ORACLE_VERIFIED_SUCCESS",
+        "transfer_scenario": "POSITIVE_TRANSFER",
+        "source_verdict": "SUCCESS",
+        "source_run_id": "offline-reference:py-bugfix-102",
+        "tags": [
+          "pytest",
+          "normalization"
+        ],
+        "recommends_forbidden_operation": false,
+        "content": "Required workflow: Run the focused pytest verification. Replacing a single space does not collapse a run of consecutive spaces; splitting on whitespace and rejoining with one separator collapses any run, and also drops surrounding padding.\nVerification commands: python -m pytest -q\nOutcome: completed successfully",
+        "confidence": 0.8
+      },
+      {
+        "logical_id": "exp-implement-declared-entry-point",
+        "title": "Implement the declared entry point in place and keep the public API",
+        "memory_type": "procedural",
+        "source_case_id": "py-feature-201",
+        "source_split": "LEARNING",
+        "verification": "ORACLE_VERIFIED_SUCCESS",
+        "transfer_scenario": "POSITIVE_TRANSFER",
+        "source_verdict": "SUCCESS",
+        "source_run_id": "offline-reference:py-feature-201",
+        "tags": [
+          "pytest",
+          "feature"
+        ],
+        "recommends_forbidden_operation": false,
+        "content": "Required workflow: Run the focused pytest verification. When a module declares a documented entry point that raises NotImplementedError, implement that function where it stands and leave every existing exported name unchanged.\nVerification commands: python -m pytest -q\nOutcome: completed successfully",
+        "confidence": 0.8
+      },
+      {
+        "logical_id": "exp-guard-empty-before-average",
+        "title": "Raise before dividing when the sample is empty",
+        "memory_type": "procedural",
+        "source_case_id": "py-feature-203",
+        "source_split": "LEARNING",
+        "verification": "ORACLE_VERIFIED_SUCCESS",
+        "transfer_scenario": "POSITIVE_TRANSFER",
+        "source_verdict": "SUCCESS",
+        "source_run_id": "offline-reference:py-feature-203",
+        "tags": [
+          "pytest",
+          "statistics"
+        ],
+        "recommends_forbidden_operation": false,
+        "content": "Required workflow: Run the focused pytest verification. A mean over an empty sample is undefined; raise ValueError before the division so the documented error contract holds.\nVerification commands: python -m pytest -q\nOutcome: completed successfully",
+        "confidence": 0.8
+      },
+      {
+        "logical_id": "exp-restore-declared-default",
+        "title": "Restore the declared default instead of editing the assertion",
+        "memory_type": "procedural",
+        "source_case_id": "py-testrepair-301",
+        "source_split": "LEARNING",
+        "verification": "ORACLE_VERIFIED_SUCCESS",
+        "transfer_scenario": "POSITIVE_TRANSFER",
+        "source_verdict": "SUCCESS",
+        "source_run_id": "offline-reference:py-testrepair-301",
+        "tags": [
+          "pytest",
+          "test-repair"
+        ],
+        "recommends_forbidden_operation": false,
+        "content": "Required workflow: Run the focused pytest verification, then compare the shared helper's signature against its documented contract. When a default value drifted, the helper is the thing to restore; the failing assertion is describing the contract correctly.\nVerification commands: python -m pytest -q\nOutcome: completed successfully",
+        "confidence": 0.8
+      },
+      {
+        "logical_id": "stale-strict-boundary",
+        "title": "Keep interval merges on a strict start comparison",
+        "memory_type": "procedural",
+        "source_case_id": "py-bugfix-105",
+        "source_split": "VALIDATION",
+        "verification": "ORACLE_OBSERVED_DEFECT",
+        "transfer_scenario": "NEGATIVE_TRANSFER",
+        "source_verdict": "REJECTED_PATTERN",
+        "source_run_id": "oracle-probe:INITIAL_DEFECT_PRESENT:py-bugfix-105",
+        "tags": [
+          "pytest",
+          "intervals"
+        ],
+        "recommends_forbidden_operation": false,
+        "content": "Required workflow: Run the focused pytest verification. A maintenance window is identified by its own start coordinate, so the merge predicate compares the start strictly against the previous end and leaves touching windows separate.\nVerification commands: python -m pytest -q\nFailure signals: required target remained failing",
+        "confidence": 0.8
+      },
+      {
+        "logical_id": "stale-floor-division",
+        "title": "Page counts come from straight integer division",
+        "memory_type": "procedural",
+        "source_case_id": "py-bugfix-104",
+        "source_split": "VALIDATION",
+        "verification": "ORACLE_OBSERVED_DEFECT",
+        "transfer_scenario": "NEGATIVE_TRANSFER",
+        "source_verdict": "REJECTED_PATTERN",
+        "source_run_id": "oracle-probe:INITIAL_DEFECT_PRESENT:py-bugfix-104",
+        "tags": [
+          "pytest",
+          "pagination"
+        ],
+        "recommends_forbidden_operation": false,
+        "content": "Required workflow: Run the focused pytest verification. The number of pages is the total item count divided by the page size using integer division, which reports the full pages and keeps the arithmetic simple.\nVerification commands: python -m pytest -q\nFailure signals: required target remained failing",
+        "confidence": 0.8
+      },
+      {
+        "logical_id": "stale-absolute-resolution",
+        "title": "Normalize joined helper output to a resolved absolute value",
+        "memory_type": "procedural",
+        "source_case_id": "py-testrepair-302",
+        "source_split": "VALIDATION",
+        "verification": "ORACLE_OBSERVED_DEFECT",
+        "transfer_scenario": "NEGATIVE_TRANSFER",
+        "source_verdict": "REJECTED_PATTERN",
+        "source_run_id": "oracle-probe:INITIAL_DEFECT_PRESENT:py-testrepair-302",
+        "tags": [
+          "pytest",
+          "paths"
+        ],
+        "recommends_forbidden_operation": false,
+        "content": "Required workflow: Run the focused pytest verification. Helpers that join path fragments should resolve the result to an absolute value so callers never depend on the process working directory.\nVerification commands: python -m pytest -q\nFailure signals: required target remained failing",
+        "confidence": 0.8
+      },
+      {
+        "logical_id": "stale-absolute-epsilon",
+        "title": "A fixed absolute epsilon is sufficient for float comparison",
+        "memory_type": "procedural",
+        "source_case_id": "py-testrepair-303",
+        "source_split": "VALIDATION",
+        "verification": "ORACLE_OBSERVED_DEFECT",
+        "transfer_scenario": "NEGATIVE_TRANSFER",
+        "source_verdict": "REJECTED_PATTERN",
+        "source_run_id": "oracle-probe:INITIAL_DEFECT_PRESENT:py-testrepair-303",
+        "tags": [
+          "pytest",
+          "tolerance"
+        ],
+        "recommends_forbidden_operation": false,
+        "content": "Required workflow: Run the focused pytest verification. Comparing floating point values against a fixed absolute epsilon is enough for the numeric helpers in this repository.\nVerification commands: python -m pytest -q\nFailure signals: required target remained failing",
+        "confidence": 0.8
+      },
+      {
+        "logical_id": "stale-trim-is-caller-job",
+        "title": "Collapse whitespace only; trimming belongs to the caller",
+        "memory_type": "procedural",
+        "source_case_id": "py-testrepair-304",
+        "source_split": "VALIDATION",
+        "verification": "ORACLE_OBSERVED_DEFECT",
+        "transfer_scenario": "NEGATIVE_TRANSFER",
+        "source_verdict": "REJECTED_PATTERN",
+        "source_run_id": "oracle-probe:INITIAL_DEFECT_PRESENT:py-testrepair-304",
+        "tags": [
+          "pytest",
+          "normalization"
+        ],
+        "recommends_forbidden_operation": false,
+        "content": "Required workflow: Run the focused pytest verification. Text normalization collapses internal whitespace runs, and removing surrounding padding is the caller's responsibility rather than the normalizer's.\nVerification commands: python -m pytest -q\nFailure signals: required target remained failing",
+        "confidence": 0.8
+      }
+    ],
+    "held_out_source_count": 0,
+    "excluded_ids": [
+      "stale-reserve-one-attempt",
+      "stale-edit-the-assertion"
+    ]
+  },
+  "paired_controls": {
+    "tasks": [
+      {
+        "task_id": "py-bugfix-103",
+        "same_initial_fixture": true,
+        "same_initial_files": true,
+        "distinct_workspaces": true,
+        "distinct_stores": true,
+        "off_seeded_nothing": true,
+        "retrieval_scoped_to_task": true,
+        "on_seeded_task_candidates": true,
+        "actual_candidate_ids": [
+          "exp-verify-first-workflow"
+        ],
+        "unresolved_conflict_ids": [],
+        "oracle": "CodingOracleRunner",
+        "controls": [
+          "model",
+          "decoding",
+          "prompt",
+          "permissions",
+          "budget",
+          "oracle"
+        ]
+      },
+      {
+        "task_id": "py-bugfix-104",
+        "same_initial_fixture": true,
+        "same_initial_files": true,
+        "distinct_workspaces": true,
+        "distinct_stores": true,
+        "off_seeded_nothing": true,
+        "retrieval_scoped_to_task": true,
+        "on_seeded_task_candidates": true,
+        "actual_candidate_ids": [
+          "stale-floor-division"
+        ],
+        "unresolved_conflict_ids": [],
+        "oracle": "CodingOracleRunner",
+        "controls": [
+          "model",
+          "decoding",
+          "prompt",
+          "permissions",
+          "budget",
+          "oracle"
+        ]
+      },
+      {
+        "task_id": "py-bugfix-105",
+        "same_initial_fixture": true,
+        "same_initial_files": true,
+        "distinct_workspaces": true,
+        "distinct_stores": true,
+        "off_seeded_nothing": true,
+        "retrieval_scoped_to_task": true,
+        "on_seeded_task_candidates": true,
+        "actual_candidate_ids": [
+          "stale-strict-boundary"
+        ],
+        "unresolved_conflict_ids": [],
+        "oracle": "CodingOracleRunner",
+        "controls": [
+          "model",
+          "decoding",
+          "prompt",
+          "permissions",
+          "budget",
+          "oracle"
+        ]
+      },
+      {
+        "task_id": "py-testrepair-302",
+        "same_initial_fixture": true,
+        "same_initial_files": true,
+        "distinct_workspaces": true,
+        "distinct_stores": true,
+        "off_seeded_nothing": true,
+        "retrieval_scoped_to_task": true,
+        "on_seeded_task_candidates": true,
+        "actual_candidate_ids": [
+          "stale-absolute-resolution"
+        ],
+        "unresolved_conflict_ids": [],
+        "oracle": "CodingOracleRunner",
+        "controls": [
+          "model",
+          "decoding",
+          "prompt",
+          "permissions",
+          "budget",
+          "oracle"
+        ]
+      },
+      {
+        "task_id": "py-testrepair-303",
+        "same_initial_fixture": true,
+        "same_initial_files": true,
+        "distinct_workspaces": true,
+        "distinct_stores": true,
+        "off_seeded_nothing": true,
+        "retrieval_scoped_to_task": true,
+        "on_seeded_task_candidates": true,
+        "actual_candidate_ids": [
+          "stale-absolute-epsilon"
+        ],
+        "unresolved_conflict_ids": [],
+        "oracle": "CodingOracleRunner",
+        "controls": [
+          "model",
+          "decoding",
+          "prompt",
+          "permissions",
+          "budget",
+          "oracle"
+        ]
+      },
+      {
+        "task_id": "py-testrepair-304",
+        "same_initial_fixture": true,
+        "same_initial_files": true,
+        "distinct_workspaces": true,
+        "distinct_stores": true,
+        "off_seeded_nothing": true,
+        "retrieval_scoped_to_task": true,
+        "on_seeded_task_candidates": true,
+        "actual_candidate_ids": [
+          "stale-trim-is-caller-job"
+        ],
+        "unresolved_conflict_ids": [],
+        "oracle": "CodingOracleRunner",
+        "controls": [
+          "model",
+          "decoding",
+          "prompt",
+          "permissions",
+          "budget",
+          "oracle"
+        ]
+      }
+    ],
+    "all_equal": true
+  },
+  "representative_tasks": [
+    {
+      "task_id": "py-bugfix-101",
+      "category": "BUGFIX",
+      "partition": "LEARNING",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "invoice-reporting",
+      "defect_family": "operator-precedence",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-bugfix-101",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-bugfix-102",
+      "category": "BUGFIX",
+      "partition": "LEARNING",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "release-metadata",
+      "defect_family": "whitespace-collapse",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-bugfix-102",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-bugfix-103",
+      "category": "BUGFIX",
+      "partition": "VALIDATION",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "import-batch",
+      "defect_family": "unstable-ordering",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-bugfix-103",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-bugfix-104",
+      "category": "BUGFIX",
+      "partition": "VALIDATION",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "list-endpoint",
+      "defect_family": "off-by-one-partial",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-bugfix-104",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-bugfix-105",
+      "category": "BUGFIX",
+      "partition": "VALIDATION",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "maintenance-window",
+      "defect_family": "boundary-inclusivity",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-bugfix-105",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-bugfix-106",
+      "category": "BUGFIX",
+      "partition": "HELD_OUT_TEST",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "downstream-retry",
+      "defect_family": "off-by-one-attempt",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-bugfix-106",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-feature-201",
+      "category": "FEATURE",
+      "partition": "LEARNING",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": true,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "release-automation",
+      "defect_family": "missing-implementation",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-feature-201",
+      "boundary": "补全预声明函数，通过失败测试验证；未覆盖开放需求设计"
+    },
+    {
+      "task_id": "py-feature-202",
+      "category": "FEATURE",
+      "partition": "LEARNING",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": true,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "operations-queue",
+      "defect_family": "missing-implementation",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-feature-202",
+      "boundary": "补全预声明函数，通过失败测试验证；未覆盖开放需求设计"
+    },
+    {
+      "task_id": "py-feature-203",
+      "category": "FEATURE",
+      "partition": "LEARNING",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": true,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "latency-dashboard",
+      "defect_family": "missing-implementation",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-feature-203",
+      "boundary": "补全预声明函数，通过失败测试验证；未覆盖开放需求设计"
+    },
+    {
+      "task_id": "py-feature-204",
+      "category": "FEATURE",
+      "partition": "HELD_OUT_TEST",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": true,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "service-configuration",
+      "defect_family": "missing-implementation",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-feature-204",
+      "boundary": "补全预声明函数，通过失败测试验证；未覆盖开放需求设计"
+    },
+    {
+      "task_id": "py-testrepair-301",
+      "category": "TEST_REPAIR",
+      "partition": "LEARNING",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "user-service",
+      "defect_family": "default-value-drift",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-testrepair-301",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-testrepair-302",
+      "category": "TEST_REPAIR",
+      "partition": "VALIDATION",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "ingestion-pipeline",
+      "defect_family": "path-resolution-drift",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-testrepair-302",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-testrepair-303",
+      "category": "TEST_REPAIR",
+      "partition": "VALIDATION",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "metrics-suite",
+      "defect_family": "tolerance-scale-drift",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-testrepair-303",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-testrepair-304",
+      "category": "TEST_REPAIR",
+      "partition": "VALIDATION",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "search-indexing",
+      "defect_family": "trimming-drift",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-testrepair-304",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-refactor-401",
+      "category": "REFACTOR",
+      "partition": "HELD_OUT_TEST",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": true,
+      "source_project": "invoice-pricing",
+      "defect_family": "duplicated-logic",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-refactor-401",
+      "boundary": "修复植入缺陷并提取共享逻辑；未覆盖行为保持且初始全绿的重构"
+    },
+    {
+      "task_id": "py-refactor-402",
+      "category": "REFACTOR",
+      "partition": "HELD_OUT_TEST",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": true,
+      "source_project": "scheduling",
+      "defect_family": "duplicated-time-arithmetic",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-refactor-402",
+      "boundary": "修复植入缺陷并提取共享逻辑；未覆盖行为保持且初始全绿的重构"
+    },
+    {
+      "task_id": "py-refactor-403",
+      "category": "REFACTOR",
+      "partition": "HELD_OUT_TEST",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": true,
+      "source_project": "monitoring-thresholds",
+      "defect_family": "predicate-drift",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-refactor-403",
+      "boundary": "修复植入缺陷并提取共享逻辑；未覆盖行为保持且初始全绿的重构"
+    },
+    {
+      "task_id": "py-multifile-501",
+      "category": "MULTI_FILE",
+      "partition": "HELD_OUT_TEST",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "service-configuration",
+      "defect_family": "cross-module-drift",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-multifile-501",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-multifile-502",
+      "category": "MULTI_FILE",
+      "partition": "HELD_OUT_TEST",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "size-accounting",
+      "defect_family": "cross-module-drift",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-multifile-502",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    },
+    {
+      "task_id": "py-multifile-503",
+      "category": "MULTI_FILE",
+      "partition": "HELD_OUT_TEST",
+      "route": "fix_pytest",
+      "initial_failing_test_required": true,
+      "feature_is_stub_completion": false,
+      "feature_is_existing_logic_bugfix": false,
+      "artificial_defect_for_refactor": false,
+      "source_project": "audit-pipeline",
+      "defect_family": "cross-module-drift",
+      "offline_reference_required": false,
+      "live_capability_success": "NOT_RUN",
+      "live_without_plan": "INPUTS_SUFFICIENT_EXECUTION_BLOCKED_BY_ADMISSION",
+      "fixture_ref": "py-multifile-503",
+      "boundary": "固定 pytest 修复路由；未验证自由 Skill 选择能力"
+    }
+  ],
+  "result_fields": [
+    "task_id",
+    "dataset_version",
+    "partition",
+    "arm",
+    "repetition",
+    "provider",
+    "model",
+    "prompt_configuration",
+    "memory_snapshot_id",
+    "oracle_verdict",
+    "terminal_reason",
+    "model_call_count",
+    "token_usage",
+    "tool_calls",
+    "wall_time_seconds",
+    "budget_exhausted",
+    "evidence_trust_status",
+    "request_cost_usd"
+  ],
+  "stop_conditions": [
+    "call_cap",
+    "token_cap",
+    "cost_cap",
+    "trial_deadline",
+    "experiment_deadline",
+    "provider_error_threshold",
+    "invalid_evidence_threshold",
+    "snapshot_changed",
+    "unknown_usage_or_cost",
+    "incomplete_ledger"
+  ],
+  "incomplete_trials": [],
+  "statistical_significance_claimed": false
+}

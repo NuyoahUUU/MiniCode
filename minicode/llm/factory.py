@@ -16,13 +16,17 @@ from minicode.llm.base import (
 )
 from minicode.memory.models import MemoryAnalysis
 from minicode.llm.config import LLMConfigurationError, LLMSettings
+from minicode.harness.spec import LLMPolicy
 from minicode.llm.fake import RuleBasedLLM
 from minicode.llm.kimi import (
     KimiAdapter,
     LLMAdapterError,
     LLMPartialStreamError,
 )
+from minicode.llm.anthropic_compatible import AnthropicCompatibleAdapter
 from minicode.llm.claude import ClaudeAdapter
+from minicode.llm.openai_compatible import OpenAICompatibleAdapter
+from minicode.llm.presets import get_provider_preset
 
 
 @dataclass
@@ -175,20 +179,44 @@ class FallbackLLM(BaseLLM):
         return redacted
 
 
-def create_primary_llm(settings: LLMSettings) -> BaseLLM:
+def create_primary_llm(
+    settings: LLMSettings,
+    *,
+    llm_policy: LLMPolicy | None = None,
+    session_id: str | None = None,
+) -> BaseLLM:
     if not settings.enabled or settings.provider == "rule_based":
         return RuleBasedLLM()
-    if settings.provider in {"kimi", "kimi_code", "moonshot"}:
-        return KimiAdapter(settings)
-    if settings.provider in {"claude", "anthropic", "cc_vibe"}:
-        return ClaudeAdapter(settings)
+    resolved_protocol = settings.resolved_protocol
+    if resolved_protocol == "anthropic":
+        return AnthropicCompatibleAdapter(settings, llm_policy=llm_policy)
+    if settings.provider in {"kimi", "kimi_code", "moonshot"} and settings.protocol is None:
+        return KimiAdapter(settings, llm_policy=llm_policy)
+    if settings.provider in {"claude", "cc_vibe"} and settings.protocol is None:
+        return ClaudeAdapter(settings, llm_policy=llm_policy)
+    preset = get_provider_preset(settings.provider)
+    if preset is not None:
+        return OpenAICompatibleAdapter(
+            settings,
+            llm_policy=llm_policy,
+            session_id=session_id,
+        )
     raise LLMConfigurationError(
         f"Unsupported enabled LLM provider: {settings.provider}"
     )
 
 
-def create_llm(settings: LLMSettings) -> BaseLLM:
-    primary = create_primary_llm(settings)
+def create_llm(
+    settings: LLMSettings,
+    *,
+    llm_policy: LLMPolicy | None = None,
+    session_id: str | None = None,
+) -> BaseLLM:
+    primary = create_primary_llm(
+        settings,
+        llm_policy=llm_policy,
+        session_id=session_id,
+    )
     if not settings.enabled or settings.fallback == "none":
         return primary
     if settings.fallback == "rule_based":

@@ -12,28 +12,56 @@ import typer
 
 from .agent.loop import DEFAULT_MAX_STEPS, Agent
 from .context.artifact_store import ArtifactStore
+from .harness.spec import HarnessSpecError, load_harness_spec
 from .llm.config import LLMConfigurationError, LLMSettings
 from .llm.factory import create_llm, create_primary_llm
 from .llm.kimi import LLMAdapterError
 from .eval import (
+    CodingBaselineV1,
+    CodingEvalRunner,
+    CodingGateEngine,
+    CodingGateError,
+    CodingReport,
+    CodingReportError,
     EvalDatasetError,
     EvalDatasetExecutionBatch,
+    EvalDatasetKind,
     EvalGateContractError,
     EvalGateIOError,
     EvalReportError,
     EvalReportIOError,
     EvalRunner,
     GateDecision,
+    LoadedEvalDataset,
     LoadedEvalSuite,
     RegressionGateEngine,
     build_eval_report,
+    coding_report_id,
+    coding_report_output_parts,
+    load_eval_dataset,
     load_eval_source,
+    read_coding_gate_baseline,
+    read_coding_gate_policy,
+    read_coding_gate_result,
+    read_coding_report,
     read_eval_baseline,
     read_eval_gate_policy,
     read_eval_gate_result,
     read_eval_report,
+    build_live_experiment_config,
+    run_offline_memory_utility_comparison,
+    write_coding_gate_artifact,
+    write_coding_report,
     write_eval_gate_result,
     write_eval_report,
+    TASK_PAIRINGS,
+    admit_candidates,
+    assess_bank_conflicts,
+    audit_budget_enforcement,
+    audit_pairings,
+    build_protocol,
+    validate_benchmark,
+    verify_isolation,
 )
 from .memory.store import MemoryStore, SQLiteStore
 from .interactive import InteractiveShell
@@ -62,6 +90,7 @@ commands_app = typer.Typer(help="Inspect MiniCode slash commands.")
 llm_app = typer.Typer(help="Inspect and smoke-test the configured LLM provider.")
 runs_app = typer.Typer(help="Read-only recovery safety inspection for persisted runs.")
 eval_app = typer.Typer(help="Run deterministic offline Eval and verify reports.")
+evolve_app = typer.Typer(help="Run self-evolution optimization loops.")
 app.add_typer(skills_app, name="skills")
 app.add_typer(artifacts_app, name="artifacts")
 app.add_typer(memory_app, name="memory")
@@ -69,6 +98,7 @@ app.add_typer(commands_app, name="commands")
 app.add_typer(llm_app, name="llm")
 app.add_typer(runs_app, name="runs")
 app.add_typer(eval_app, name="eval")
+app.add_typer(evolve_app, name="evolve")
 
 
 @eval_app.command("run")
@@ -154,11 +184,592 @@ def run_eval(
     typer.echo(f"Report: {report_path}")
 
 
+@eval_app.command("coding-regression")
+def run_coding_regression(
+    source_manifest: Path = typer.Argument(
+        ...,
+        help="One CODING_TASK dataset manifest.",
+    ),
+    workspace: Path = typer.Option(
+        ...,
+        "--workspace",
+        "-w",
+        help="Workspace that contains the explicit report output.",
+    ),
+    output: Path = typer.Option(
+        ...,
+        "--output",
+        help="Required relative report path inside the workspace.",
+    ),
+) -> None:
+    """Execute deterministic coding trials and write a verified coding report."""
+    try:
+        coding_report_output_parts(output)
+    except (EvalReportIOError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "report_output_path_invalid")
+        typer.echo(f"Eval report write failed: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    try:
+        source = load_eval_source(source_manifest)
+    except (EvalDatasetError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "eval_source_invalid")
+        typer.echo(f"Eval source rejected: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+    if (
+        not isinstance(source, LoadedEvalDataset)
+        or source.manifest.eval_kind is not EvalDatasetKind.CODING_TASK
+    ):
+        typer.echo("Eval source rejected: coding_dataset_expected", err=True)
+        raise typer.Exit(code=2)
+
+    try:
+        trials = CodingEvalRunner().run_suite(source)
+        report = CodingReport(
+            dataset_id=source.manifest.dataset_id,
+            dataset_version=source.manifest.dataset_version,
+            trials=trials,
+        ).with_hash()
+    except Exception as exc:
+        code = getattr(exc, "code", "coding_runner_infrastructure_failure")
+        typer.echo(f"Coding eval execution failed: {code}", err=True)
+        raise typer.Exit(code=3) from exc
+
+    try:
+        report_path = write_coding_report(workspace, output, report)
+    except EvalReportIOError as exc:
+        typer.echo(f"Eval report write failed: {exc.code}", err=True)
+        exit_code = 2 if exc.code == "report_output_path_invalid" else 4
+        raise typer.Exit(code=exit_code) from exc
+
+    counts = Counter(trial.verdict.value for trial in trials)
+    summary = report.summary
+    typer.echo(
+        "Cases: "
+        + " ".join(
+            f"{name}={counts[name]}"
+            for name in ("SUCCESS", "PARTIAL", "FAILED", "TIMEOUT")
+        )
+    )
+    typer.echo(
+        "Exclusions: "
+        + " ".join(
+            f"{name}={count}"
+            for name, count in (
+                ("INVALID", summary.invalid_count),
+                ("ERROR", summary.error_count),
+                ("SKIPPED", summary.skipped_count),
+                ("INTEGRITY", summary.integrity_trial_count),
+            )
+        )
+    )
+    typer.echo(
+        "Metrics: "
+        + " ".join(
+            f"{metric}={numerator}/{denominator}"
+            for metric, (numerator, denominator) in summary.metrics.items()
+        )
+    )
+    typer.echo(f"Report ID: {coding_report_id(report)}")
+    typer.echo(f"Report semantic hash: {report.semantic_hash}")
+    typer.echo(f"Report: {report_path}")
+
+
+@eval_app.command("coding-baseline")
+def build_coding_baseline(
+    report_path: Path = typer.Argument(
+        ...,
+        help="Verified coding report path.",
+    ),
+    workspace: Path = typer.Option(
+        ...,
+        "--workspace",
+        "-w",
+        help="Workspace that contains the explicit baseline output.",
+    ),
+    output: Path = typer.Option(
+        ...,
+        "--output",
+        help="Required relative baseline path inside the workspace.",
+    ),
+    baseline_id: str = typer.Option(
+        ...,
+        "--baseline-id",
+        help="Identifier recorded inside the frozen baseline artifact.",
+    ),
+) -> None:
+    """Freeze a verified coding report into a hash-locked gate baseline."""
+    try:
+        coding_report_output_parts(output)
+    except (EvalReportIOError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "report_output_path_invalid")
+        typer.echo(f"Eval report write failed: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        report = read_coding_report(report_path)
+    except (CodingReportError, EvalReportIOError, OSError) as exc:
+        code = getattr(exc, "code", "report_read_failed")
+        typer.echo(f"Coding report rejected: {code}", err=True)
+        raise typer.Exit(code=4) from exc
+    try:
+        baseline = CodingBaselineV1.from_report(baseline_id, report)
+        baseline_path = write_coding_gate_artifact(workspace, output, baseline)
+    except CodingGateError as exc:
+        typer.echo(f"Coding baseline rejected: {exc.code}", err=True)
+        raise typer.Exit(code=4) from exc
+    except EvalReportIOError as exc:
+        typer.echo(f"Gate artifact write failed: {exc.code}", err=True)
+        exit_code = 2 if exc.code == "report_output_path_invalid" else 4
+        raise typer.Exit(code=exit_code) from exc
+    typer.echo(f"Baseline ID: {baseline.baseline_id}")
+    typer.echo(f"Baseline semantic hash: {baseline.baseline_sha256}")
+    typer.echo(f"Baseline: {baseline_path}")
+
+
+@eval_app.command("coding-gate")
+def run_coding_gate(
+    report_path: Path = typer.Argument(
+        ...,
+        help="Verified coding report path.",
+    ),
+    policy_path: Path = typer.Option(
+        ...,
+        "--policy",
+        help="Verified coding gate policy path.",
+    ),
+    baseline_path: Path = typer.Option(
+        ...,
+        "--baseline",
+        help="Verified coding gate baseline path.",
+    ),
+    workspace: Path = typer.Option(
+        ...,
+        "--workspace",
+        "-w",
+        help="Workspace that contains the explicit gate result output.",
+    ),
+    output: Path = typer.Option(
+        ...,
+        "--output",
+        help="Required relative gate result path inside the workspace.",
+    ),
+) -> None:
+    """Evaluate a verified coding report against policy and frozen baseline."""
+    try:
+        coding_report_output_parts(output)
+    except (EvalReportIOError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "report_output_path_invalid")
+        typer.echo(f"Eval report write failed: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        policy = read_coding_gate_policy(policy_path)
+        baseline = read_coding_gate_baseline(baseline_path)
+        report = read_coding_report(report_path)
+    except (CodingGateError, CodingReportError, EvalReportIOError, OSError) as exc:
+        code = getattr(exc, "code", "gate_input_invalid")
+        typer.echo(f"Coding gate input rejected: {code}", err=True)
+        raise typer.Exit(code=4) from exc
+
+    result = CodingGateEngine().evaluate(policy, baseline, report)
+    try:
+        result_path = write_coding_gate_artifact(workspace, output, result)
+    except EvalReportIOError as exc:
+        typer.echo(f"Gate result write failed: {exc.code}", err=True)
+        exit_code = 2 if exc.code == "report_output_path_invalid" else 4
+        raise typer.Exit(code=exit_code) from exc
+
+    typer.echo(f"Decision: {result.decision.value}")
+    typer.echo(f"Findings: {len(result.findings)}")
+    for finding in result.findings:
+        typer.echo(
+            f"- {finding.severity.value} {finding.code}: {finding.detail}"
+        )
+    typer.echo(f"Gate result semantic hash: {result.result_sha256}")
+    typer.echo(f"Gate result: {result_path}")
+    exit_code = {
+        "GO": 0,
+        "NO_GO": 20,
+        "BLOCKED": 30,
+    }[result.decision.value]
+    if exit_code:
+        raise typer.Exit(code=exit_code)
+
+
+@eval_app.command("memory-utility")
+def memory_utility_command(
+    workspace: Path = typer.Option(
+        ...,
+        "--workspace",
+        "-w",
+        help="Workspace that owns the isolated experiment result directory.",
+    ),
+    output: Path = typer.Option(
+        ...,
+        "--output",
+        help="Required relative JSON result path inside the workspace.",
+    ),
+) -> None:
+    """Run the offline Memory ON/OFF mechanism comparison.
+
+    This command never calls a live provider. Task success rate stays NOT_RUN
+    until a separately authorized live experiment exists, so the output must
+    not be read as evidence that Memory improves coding outcomes.
+    """
+    try:
+        relative = coding_report_output_parts(output)
+    except (EvalReportIOError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "report_output_path_invalid")
+        typer.echo(f"Memory utility report write failed: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+    resolved_workspace = workspace.expanduser().resolve()
+    if not resolved_workspace.is_dir():
+        typer.echo(
+            "Memory utility report write failed: workspace_not_found", err=True
+        )
+        raise typer.Exit(code=2)
+    try:
+        report = run_offline_memory_utility_comparison(resolved_workspace)
+    except Exception as exc:
+        code = getattr(exc, "code", "memory_utility_execution_failed")
+        typer.echo(f"Memory utility execution failed: {code}", err=True)
+        raise typer.Exit(code=4) from exc
+    target = resolved_workspace.joinpath(*relative)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    for arm, data in report["arms"].items():
+        typer.echo(
+            f"{arm.upper()}: memory_enabled={data['memory_enabled']} "
+            f"retrieved={data['retrieved_count']} "
+            f"injected={data['injected_count']} "
+            f"truncated={data['truncated_count']} "
+            f"memory_tokens={data['memory_tokens']}"
+        )
+    typer.echo(f"Evidence scope: {report['evidence_scope']}")
+    typer.echo(
+        "Live provider task success rate: "
+        f"{report['live_provider_task_success_rate']}"
+    )
+    typer.echo(f"Report: {target}")
+
+
+@eval_app.command("memory-utility-config")
+def memory_utility_config_command(
+    workspace: Path = typer.Option(
+        ...,
+        "--workspace",
+        "-w",
+        help="Workspace that owns the isolated experiment result directory.",
+    ),
+    output: Path = typer.Option(
+        ...,
+        "--output",
+        help="Required relative JSON result path inside the workspace.",
+    ),
+) -> None:
+    """Write the real-model Memory experiment template.
+
+    This command prepares execution capability only. It never calls a provider;
+    ``authorized`` stays false, so ``live_execution_allowed`` stays false until a
+    separate budget authorization exists. No credential material is written.
+    """
+    try:
+        relative = coding_report_output_parts(output)
+    except (EvalReportIOError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "report_output_path_invalid")
+        typer.echo(f"Memory experiment config write failed: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+    resolved_workspace = workspace.expanduser().resolve()
+    if not resolved_workspace.is_dir():
+        typer.echo(
+            "Memory experiment config write failed: workspace_not_found",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    record = build_live_experiment_config().as_record()
+    target = resolved_workspace.joinpath(*relative)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        typer.echo(
+            "Memory experiment config write failed: report_output_exists",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    target.write_text(
+        json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    splits = record["splits"]
+    typer.echo(
+        f"Split: LEARNING={len(splits['LEARNING'])} "
+        f"VALIDATION={len(splits['VALIDATION'])} "
+        f"HELD_OUT_TEST={len(splits['HELD_OUT_TEST'])}"
+    )
+    limits = record["limits"]
+    typer.echo(
+        f"Limits: trials={limits['max_trials']} "
+        f"calls={limits['max_total_model_calls']} "
+        f"tokens={limits['max_total_tokens']} "
+        f"wall_time_seconds={limits['max_wall_time_seconds']}"
+    )
+    typer.echo(f"Authorized: {record['authorized']}")
+    typer.echo(f"Live execution allowed: {record['live_execution_allowed']}")
+    typer.echo(f"Stop conditions: {', '.join(record['stop_conditions'])}")
+    typer.echo(f"Config: {target}")
+
+
+@eval_app.command("verify-coding-gate-result")
+def verify_coding_gate_result_command(
+    result_path: Path = typer.Argument(
+        ...,
+        help="Canonical coding gate result path.",
+    ),
+) -> None:
+    """Verify a persisted coding gate result contract and semantic integrity."""
+    try:
+        result = read_coding_gate_result(result_path)
+    except (CodingGateError, OSError) as exc:
+        code = getattr(exc, "code", "gate_result_read_failed")
+        typer.echo(f"Coding gate result rejected: {code}", err=True)
+        raise typer.Exit(code=4) from exc
+    typer.echo(f"Decision: {result.decision.value}")
+    typer.echo(f"Gate result semantic hash: {result.result_sha256}")
+
+
+@eval_app.command("coding-benchmark-validate")
+def coding_benchmark_validate_command(
+    source_manifest: Path = typer.Argument(
+        ...,
+        help="One CODING_TASK dataset manifest.",
+    ),
+    workspace: Path = typer.Option(
+        ...,
+        "--workspace",
+        "-w",
+        help="Workspace that owns the explicit validation report output.",
+    ),
+    output: Path = typer.Option(
+        ...,
+        "--output",
+        help="Required relative report path inside the workspace.",
+    ),
+) -> None:
+    """Validate every task's oracle and the declared split, offline.
+
+    Each task is probed four ways: the defect must be observable on the
+    pristine fixture, the declared reference repair must be accepted, a no-op
+    patch must be rejected, and editing a test must be rejected as tampering.
+    """
+    try:
+        relative = coding_report_output_parts(output)
+    except (EvalReportIOError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "report_output_path_invalid")
+        typer.echo(f"Benchmark validation write failed: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        report = validate_benchmark(source_manifest)
+    except (EvalDatasetError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "benchmark_validation_failed")
+        typer.echo(f"Benchmark validation failed: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    resolved_workspace = workspace.expanduser().resolve()
+    if not resolved_workspace.is_dir():
+        typer.echo(
+            "Benchmark validation write failed: workspace_not_found", err=True
+        )
+        raise typer.Exit(code=2)
+    target = resolved_workspace.joinpath(*relative)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(report.as_record(), ensure_ascii=False, indent=2, sort_keys=True)
+        + "\n",
+        encoding="utf-8",
+    )
+    typer.echo(
+        f"Tasks: {report.valid_task_count}/{len(report.task_validations)} valid"
+    )
+    typer.echo(
+        "Split: "
+        + " ".join(
+            f"{name}={count}" for name, count in report.split.counts.items()
+        )
+        + f" clean={report.split.is_clean}"
+    )
+    typer.echo(
+        "Categories: "
+        + " ".join(
+            f"{name}={count}"
+            for name, count in report.split.category_counts.items()
+        )
+    )
+    for validation in report.task_validations:
+        if validation.is_valid:
+            continue
+        failed = ", ".join(
+            f"{probe.kind.value}={probe.verdict}"
+            for probe in validation.failed_probes
+        )
+        typer.echo(f"INVALID {validation.case_id}: {failed}")
+    typer.echo(f"Ready: {report.is_ready}")
+    typer.echo(f"Report: {target}")
+
+
+@eval_app.command("coding-budget-audit")
+def coding_budget_audit_command(
+    source_manifest: Path = typer.Argument(
+        ...,
+        help="One CODING_TASK dataset manifest.",
+    ),
+    workspace: Path = typer.Option(
+        ...,
+        "--workspace",
+        "-w",
+        help="Workspace that owns the explicit audit report output.",
+    ),
+    output: Path = typer.Option(
+        ...,
+        "--output",
+        help="Required relative report path inside the workspace.",
+    ),
+) -> None:
+    """Measure which declared budget fields a real trial actually obeys."""
+    try:
+        relative = coding_report_output_parts(output)
+    except (EvalReportIOError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "report_output_path_invalid")
+        typer.echo(f"Budget audit write failed: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        report = audit_budget_enforcement(source_manifest)
+    except (EvalDatasetError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "budget_audit_failed")
+        typer.echo(f"Budget audit failed: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    resolved_workspace = workspace.expanduser().resolve()
+    if not resolved_workspace.is_dir():
+        typer.echo("Budget audit write failed: workspace_not_found", err=True)
+        raise typer.Exit(code=2)
+    target = resolved_workspace.joinpath(*relative)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(report.as_record(), ensure_ascii=False, indent=2, sort_keys=True)
+        + "\n",
+        encoding="utf-8",
+    )
+    for finding in report.findings:
+        typer.echo(f"{finding.enforcement.value:13s} {finding.field}")
+    typer.echo(f"Gaps: {', '.join(report.gap_fields) or 'none'}")
+    typer.echo(f"Report: {target}")
+
+
+@eval_app.command("memory-experiment-protocol")
+def memory_experiment_protocol_command(
+    source_manifest: Path = typer.Argument(
+        ...,
+        help="One CODING_TASK dataset manifest.",
+    ),
+    workspace: Path = typer.Option(
+        ...,
+        "--workspace",
+        "-w",
+        help="Workspace that owns the explicit protocol output.",
+    ),
+    output: Path = typer.Option(
+        ...,
+        "--output",
+        help="Required relative protocol path inside the workspace.",
+    ),
+) -> None:
+    """Freeze the Memory ON/OFF protocol, its splits and its candidate bank.
+
+    Never calls a provider. Task success rate stays NOT_RUN: this command
+    establishes that the experiment is wired correctly, not that Memory helps.
+    """
+    try:
+        relative = coding_report_output_parts(output)
+    except (EvalReportIOError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "report_output_path_invalid")
+        typer.echo(f"Protocol write failed: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        dataset = load_eval_dataset(source_manifest)
+    except (EvalDatasetError, OSError, ValueError) as exc:
+        code = getattr(exc, "code", "protocol_source_invalid")
+        typer.echo(f"Protocol source rejected: {code}", err=True)
+        raise typer.Exit(code=2) from exc
+    if dataset.manifest is None:
+        typer.echo("Protocol source rejected: manifest_required", err=True)
+        raise typer.Exit(code=2)
+
+    resolved_workspace = workspace.expanduser().resolve()
+    if not resolved_workspace.is_dir():
+        typer.echo("Protocol write failed: workspace_not_found", err=True)
+        raise typer.Exit(code=2)
+
+    admission = admit_candidates()
+    protocol = build_protocol(
+        dataset_id=dataset.manifest.dataset_id,
+        dataset_version=dataset.manifest.dataset_version,
+        dataset_content_sha256=dataset.dataset_content_sha256,
+        admission=admission,
+    )
+    isolation = verify_isolation(resolved_workspace)
+    pairings = audit_pairings(TASK_PAIRINGS, admission)
+    bank = assess_bank_conflicts()
+    record = protocol.as_record()
+    record["isolation"] = isolation.as_record()
+    record["pairing_problems"] = [
+        {"code": code, "detail": detail} for code, detail in pairings
+    ]
+    record["bank_conflict"] = bank.as_record()
+    target = resolved_workspace.joinpath(*relative)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    splits = record["splits"]
+    typer.echo(
+        f"Split: LEARNING={len(splits['LEARNING'])} "
+        f"VALIDATION={len(splits['VALIDATION'])} "
+        f"HELD_OUT_TEST={len(splits['HELD_OUT_TEST'])}"
+    )
+    typer.echo(
+        f"Candidates: admitted={len(admission.admitted_ids)} "
+        f"verified={len(admission.admitted_verified_ids)} "
+        f"known_stale={len(admission.admitted_known_stale_ids)} "
+        f"excluded={len(admission.excluded_ids)}"
+    )
+    typer.echo(f"Pairing problems: {len(pairings)}")
+    typer.echo(f"Fully isolated: {isolation.fully_isolated}")
+    typer.echo(f"Live task success rate: {protocol.live_task_success_rate}")
+    typer.echo(f"Protocol: {target}")
+
+
 @eval_app.command("verify-report")
 def verify_eval_report_command(
     report_path: Path = typer.Argument(..., help="Canonical Eval report path."),
 ) -> None:
     """Verify internal report contracts and semantic integrity."""
+    try:
+        coding = read_coding_report(report_path)
+    except CodingReportError as exc:
+        if exc.code != "report_kind_mismatch":
+            typer.echo(f"Eval report rejected: {exc.code}", err=True)
+            exit_code = 2 if exc.code == "report_schema_invalid" else 4
+            raise typer.Exit(code=exit_code) from exc
+    except EvalReportIOError:
+        # The report kind cannot be inspected; fall through to the legacy
+        # reader so read failures keep their established error contract.
+        pass
+    else:
+        typer.echo(f"Report verified: {coding_report_id(coding)}")
+        typer.echo(f"Report semantic hash: {coding.semantic_hash}")
+        return
     try:
         report = read_eval_report(report_path)
     except EvalReportError as exc:
@@ -340,10 +951,15 @@ def run(
         "-w",
         help="Repository/workspace root. Defaults to the current directory.",
     ),
-    max_steps: int = typer.Option(
-        DEFAULT_MAX_STEPS,
+    max_steps: int | None = typer.Option(
+        None,
         "--max-steps",
         help="Maximum query-loop steps.",
+    ),
+    harness: Path | None = typer.Option(
+        None,
+        "--harness",
+        help="Path to a HarnessSpec JSON configuration file.",
     ),
     no_memory: bool = typer.Option(
         False,
@@ -358,11 +974,27 @@ def run(
     ),
 ) -> None:
     """Run MiniCode against a local repository."""
-    agent = Agent.create(workspace=workspace, max_steps=max_steps)
+    loaded_harness = None
+    if harness is not None:
+        try:
+            loaded_harness = load_harness_spec(harness)
+        except HarnessSpecError as exc:
+            typer.echo(f"Harness configuration error: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+
+    agent = Agent.create(
+        workspace=workspace,
+        max_steps=max_steps,
+        harness=loaded_harness,
+    )
     result = agent.run(task, persist_memory=not no_memory, approved=yes)
 
     typer.echo(f"MiniCode task: {result.task}")
     typer.echo(f"Workspace: {result.workspace}")
+    if loaded_harness is not None:
+        typer.echo(
+            f"Harness: {loaded_harness.name} ({loaded_harness.spec_hash[:12]})"
+        )
     if result.selected_skill:
         if result.skill_route_source == "model":
             route_label = "model"
@@ -654,6 +1286,7 @@ def llm_status(
         raise typer.Exit(code=2) from exc
     typer.echo(f"Enabled: {str(settings.enabled).lower()}")
     typer.echo(f"Provider: {llm.provider_name}")
+    typer.echo(f"Protocol: {settings.resolved_protocol}")
     typer.echo(f"Model: {llm.model_name or '(none)'}")
     typer.echo(f"Fallback: {settings.fallback}")
     typer.echo(
@@ -661,7 +1294,31 @@ def llm_status(
         + str(bool(settings.api_key.get_secret_value())).lower()
     )
     typer.echo(f"Base URL: {_redacted_base_url(settings.base_url)}")
+    header_keys = ", ".join(sorted(settings.extra_headers)) if settings.extra_headers else "(none)"
+    typer.echo(f"Extra headers: {header_keys}")
     typer.echo(f"Adapter: {type(llm).__name__}")
+
+
+@llm_app.command("presets")
+def llm_presets() -> None:
+    """List built-in LLM provider presets and environment variables."""
+    from .llm.presets import list_provider_presets
+
+    typer.echo("provider\taliases\tprotocol\tdefault_base_url\tdefault_model\tapi_key_required")
+    for preset in list_provider_presets():
+        aliases = ",".join(preset.aliases) if preset.aliases else "-"
+        base_url = preset.default_base_url or "<custom>"
+        model = preset.default_model or "<custom>"
+        req_key = "yes" if preset.requires_api_key else "optional"
+        typer.echo(
+            f"{preset.name}\t{aliases}\t{preset.protocol}\t{base_url}\t{model}\t{req_key}"
+        )
+    typer.echo("")
+    typer.echo(
+        "Env vars: MINICODE_LLM_ENABLED, MINICODE_LLM_PROVIDER, MINICODE_LLM_API_KEY, "
+        "MINICODE_LLM_BASE_URL, MINICODE_LLM_MODEL, MINICODE_LLM_PROTOCOL, "
+        "MINICODE_LLM_EXTRA_HEADERS (JSON), MINICODE_LLM_SESSION_ID"
+    )
 
 
 @llm_app.command("smoke")
@@ -682,7 +1339,7 @@ def llm_smoke(
             )
         llm = create_primary_llm(settings)
         response = llm.next_response(
-            task="Reply with exactly MINICODE_KIMI_OK and nothing else.",
+            task="Reply with exactly MINICODE_LLM_OK and nothing else.",
             context=(
                 "This is an explicit provider connectivity smoke test. "
                 "Do not request a tool."
@@ -940,3 +1597,251 @@ def _redacted_base_url(value: str) -> str:
 
 def main() -> None:
     app()
+
+
+@eval_app.command("coding-pilot-prepare")
+def coding_pilot_prepare_command(
+    source_manifest: Path = typer.Argument(...),
+    config: Path = typer.Option(Path("evals/pilots/validation-v1.json"), "--config"),
+    workspace: Path = typer.Option(..., "--workspace", "-w"),
+    output: Path = typer.Option(..., "--output"),
+) -> None:
+    """仅准备 VALIDATION Pilot，不创建 Provider、不发送模型请求。"""
+    from minicode.eval.coding_pilot import PilotConfig, prepare_pilot
+    try:
+        parts = coding_report_output_parts(output)
+        root = workspace.expanduser().resolve(strict=True)
+        settings = PilotConfig.model_validate_json(config.read_text())
+        report = prepare_pilot(settings, source_manifest)
+        target = root.joinpath(*parts)
+        # Refuse symlinks and overwrite, including symlinked parent directories.
+        parent = root
+        for part in parts[:-1]:
+            parent = parent / part
+            if parent.is_symlink():
+                raise ValueError("output_parent_symlink")
+            parent.mkdir(exist_ok=True)
+        with target.open("x", encoding="utf-8") as handle:
+            json.dump(report, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            handle.write("\n")
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Pilot 准备失败：{getattr(exc, 'code', type(exc).__name__)}", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(f"Pilot 准入：{report['readiness']}")
+    typer.echo("真实模型成功率：NOT_RUN；模型请求：0")
+    typer.echo("阻塞项：" + ", ".join(report["blockers"]))
+    typer.echo(f"报告：{target}")
+
+
+@eval_app.command("coding-pilot-readiness")
+def coding_pilot_readiness_command(
+    config: Path = typer.Option(Path("evals/pilots/validation-v1.json"), "--config"),
+    output_directory: Path = typer.Option(..., "--output-directory"),
+    include_ci: bool = typer.Option(False, "--include-ci", help="兼容旧参数；仍只运行 Pilot 专项，完整 CI 请单独执行 make ci。"),
+) -> None:
+    """运行固定离线准入检查；不会创建 Provider 或发送付费请求。"""
+    from minicode.eval.coding_pilot import PilotConfig
+    from minicode.eval.live_readiness import collect_readiness_evidence
+    try:
+        settings = PilotConfig.model_validate_json(config.read_text())
+        root = output_directory.expanduser().resolve()
+        if root.exists() and any(root.iterdir()):
+            raise ValueError("readiness_output_directory_not_empty")
+        report = collect_readiness_evidence(settings,include_ci=include_ci,output_directory=root)
+        target = root / "readiness.json"
+        with target.open('x') as handle:
+            json.dump(report,handle,ensure_ascii=False,indent=2,sort_keys=True)
+            handle.write('\n')
+    except (ValueError,OSError) as exc:
+        typer.echo(f"准入检查失败：{getattr(exc,'code',type(exc).__name__)}",err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(f"CODE_PREFLIGHT = {report['CODE_PREFLIGHT']}")
+    typer.echo(f"LIVE_PILOT_READY = {report['LIVE_PILOT_READY']}")
+    for name,check in report['checks'].items():
+        typer.echo(f"{name}: {check['status']}")
+    typer.echo(f"报告：{target}；付费请求：0")
+    if report['LIVE_PILOT_READY']!='READY':
+        raise typer.Exit(30)
+
+
+@evolve_app.command("run")
+def evolve_run(
+    benchmark: str = typer.Option(
+        "opt-scheduling-v1",
+        "--benchmark",
+        help="Optimization benchmark ID (code mode) or coding dataset ID (meta-harness mode).",
+    ),
+    mode: str = typer.Option(
+        "code",
+        "--mode",
+        help="Evolution mode: 'code' or 'meta-harness'.",
+    ),
+    generations: int = typer.Option(
+        15,
+        "--generations",
+        min=1,
+        max=200,
+        help="Maximum evolution generations.",
+    ),
+    budget_usd: float = typer.Option(
+        2.0,
+        "--budget-usd",
+        help="Cross-generation USD budget cap enforced by ExperimentBudgetLedger.",
+    ),
+    workspace: Path = typer.Option(
+        Path.cwd(),
+        "--workspace",
+        "-w",
+        help="Workspace root where .minicode/minicode.db archive is stored.",
+    ),
+    harness: Path | None = typer.Option(
+        None,
+        "--harness",
+        help="Optional HarnessSpec JSON file.",
+    ),
+    report_dir: Path | None = typer.Option(
+        None,
+        "--report-dir",
+        help="Optional directory to auto-export Markdown and HTML evolution reports.",
+    ),
+    offline: bool = typer.Option(
+        False,
+        "--offline",
+        help="Force deterministic offline evolution mode (no external LLM calls).",
+    ),
+    seed: int = typer.Option(
+        42,
+        "--seed",
+        help="Deterministic random seed for parent sampling.",
+    ),
+) -> None:
+    """Run multi-generation self-evolution against an optimization or coding benchmark."""
+    from decimal import Decimal, InvalidOperation
+    from minicode.evolve import EvolutionConfig, EvolutionEngine, export_evolution_report
+
+    if mode not in {"code", "meta-harness"}:
+        typer.echo(
+            f"Invalid --mode {mode!r}; expected 'code' or 'meta-harness'.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    loaded_harness = None
+    if harness is not None:
+        try:
+            loaded_harness = load_harness_spec(harness)
+        except HarnessSpecError as exc:
+            typer.echo(f"Harness configuration error: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+
+    try:
+        budget_decimal = Decimal(str(budget_usd))
+        if not budget_decimal.is_finite() or budget_decimal <= 0:
+            raise ValueError("budget_usd must be positive")
+    except (InvalidOperation, ValueError) as exc:
+        typer.echo(f"Invalid --budget-usd value: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    config = EvolutionConfig(
+        workspace=workspace,
+        benchmark_id=benchmark,
+        mode=mode,
+        generations=generations,
+        budget_usd=budget_decimal,
+        seed=seed,
+        offline=offline,
+        harness=loaded_harness,
+    )
+    summary = EvolutionEngine().run(config)
+    typer.echo(f"Evolution Run: {summary.run_id}")
+    typer.echo(f"Benchmark: {summary.benchmark_id} (mode={summary.mode})")
+    typer.echo(
+        f"Generations: {summary.generations_completed} | "
+        f"Candidates: {summary.total_candidates} | "
+        f"Pareto Frontier: {len(summary.pareto_candidate_ids)}"
+    )
+    if summary.mode == "meta-harness":
+        base_pr = (
+            f"{summary.baseline_pass_rate * 100.0:.1f}%"
+            if summary.baseline_pass_rate is not None
+            else "N/A"
+        )
+        best_pr = (
+            f"{summary.best_pass_rate * 100.0:.1f}%"
+            if summary.best_pass_rate is not None
+            else "N/A"
+        )
+        holdout_str = (
+            f"{summary.best_holdout_score:.4f}"
+            if summary.best_holdout_score is not None
+            else "N/A"
+        )
+        typer.echo(
+            f"Baseline Score: train={summary.baseline_train_score:.4f} (pass_rate={base_pr}), "
+            f"holdout={summary.baseline_holdout_score:.4f}"
+        )
+        typer.echo(
+            f"Best Candidate ({summary.best_candidate_id}): "
+            f"train={summary.best_train_score:.4f} (pass_rate={best_pr}), "
+            f"holdout={holdout_str}"
+        )
+    else:
+        typer.echo(
+            f"Baseline Score: train={summary.baseline_train_score:.4f}, "
+            f"holdout={summary.baseline_holdout_score:.4f}"
+        )
+        holdout_score_str = (
+            f"{summary.best_holdout_score:.4f}"
+            if summary.best_holdout_score is not None
+            else "N/A"
+        )
+        holdout_gain_str = (
+            f"{summary.best_holdout_makespan_gain_pct:+.2f}%"
+            if summary.best_holdout_makespan_gain_pct is not None
+            else "N/A"
+        )
+        typer.echo(
+            f"Best Candidate ({summary.best_candidate_id}): "
+            f"train={summary.best_train_score:.4f} (makespan gain {summary.best_train_makespan_gain_pct:+.2f}%), "
+            f"holdout={holdout_score_str} (makespan gain {holdout_gain_str})"
+        )
+    typer.echo(f"Best Harness Hash: {summary.best_harness_spec_hash}")
+    if summary.best_harness_path:
+        typer.echo(f"Best Harness File: {summary.best_harness_path}")
+        typer.echo(f"Reuse: minicode run \"<task>\" --harness \"{summary.best_harness_path}\"")
+    typer.echo(
+        f"Budget: tokens={summary.total_tokens}, cost_usd=${summary.total_token_cost}, "
+        f"exhausted={summary.budget_exhausted}"
+    )
+    typer.echo(
+        f"Status: stopped_reason={summary.stopped_reason}, "
+        f"early_stopped={summary.early_stopped}, "
+        f"temperature_escalations={summary.temperature_escalations}"
+    )
+    if report_dir is not None:
+        md_path, html_path = export_evolution_report(workspace, summary.run_id, report_dir)
+        typer.echo(f"Report Markdown: {md_path}")
+        typer.echo(f"Report HTML: {html_path}")
+
+
+@evolve_app.command("report")
+def evolve_report(
+    run_id: str = typer.Option(..., "--run-id", help="Evolution run ID stored in archive."),
+    output_dir: Path = typer.Option(..., "--output-dir", help="Target report directory."),
+    workspace: Path = typer.Option(
+        Path.cwd(),
+        "--workspace",
+        "-w",
+        help="Workspace root containing .minicode/minicode.db.",
+    ),
+) -> None:
+    """Export Markdown and standalone HTML/SVG reports for a recorded evolution run."""
+    from minicode.evolve import export_evolution_report
+
+    try:
+        md_path, html_path = export_evolution_report(workspace, run_id, output_dir)
+    except ValueError as exc:
+        typer.echo(f"Report generation failed: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"Report Markdown: {md_path}")
+    typer.echo(f"Report HTML: {html_path}")

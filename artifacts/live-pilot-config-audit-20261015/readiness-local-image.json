@@ -1,0 +1,88 @@
+{
+  "LIVE_PILOT_READY": "NOT_READY",
+  "checks": {
+    "HOST_FILESYSTEM_ISOLATED": {
+      "status": "PASS",
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-config-audit-20261015/checker/sandbox.xml",
+      "test_count": 14,
+      "skipped": 0
+    },
+    "PROVIDER_SECRETS_ISOLATED": {
+      "status": "PASS",
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-config-audit-20261015/checker/sandbox.xml",
+      "test_count": 14,
+      "skipped": 0
+    },
+    "NETWORK_POLICY_ENFORCED": {
+      "status": "PASS",
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-config-audit-20261015/checker/sandbox.xml",
+      "test_count": 14,
+      "skipped": 0
+    },
+    "MODEL_CALL_LIMIT_ENFORCED": {
+      "status": "PASS",
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-config-audit-20261015/checker/budget.xml",
+      "test_count": 62,
+      "skipped": 0
+    },
+    "TOKEN_BUDGET_ENFORCED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "Provider 请求输入上界尚未核定"
+    },
+    "EXPERIMENT_BUDGET_ENFORCED": {
+      "status": "PASS",
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-config-audit-20261015/checker/budget.xml",
+      "test_count": 62,
+      "skipped": 0
+    },
+    "COST_LIMIT_CONFIGURED": {
+      "status": "FAIL",
+      "evidence": "price_snapshot_missing"
+    },
+    "OFFLINE_PLAN_NOT_EXPOSED": {
+      "status": "PASS",
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-config-audit-20261015/checker/isolation.xml",
+      "test_count": 37,
+      "skipped": 0
+    },
+    "INDEPENDENT_ORACLE_VERIFIED": {
+      "status": "PASS",
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-config-audit-20261015/checker/sandbox.xml",
+      "test_count": 14,
+      "skipped": 0
+    },
+    "EXPERIMENT_ARMS_ISOLATED": {
+      "status": "PASS",
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-config-audit-20261015/checker/isolation.xml",
+      "test_count": 37,
+      "skipped": 0
+    },
+    "LEDGER_RECOVERY_VERIFIED": {
+      "status": "PASS",
+      "evidence": "/Users/sunliang/Documents/Playground/MiniCode/artifacts/live-pilot-config-audit-20261015/checker/budget.xml",
+      "test_count": 62,
+      "skipped": 0
+    },
+    "CI_REGRESSION_PASSED": {
+      "status": "NOT_VERIFIED",
+      "evidence": "尚无本次执行证据"
+    },
+    "PROVIDER_SPENDING_CAP_VERIFIED": {
+      "status": "NOT_APPLICABLE",
+      "evidence": "本配置仅要求本地保守费用准入，不声称绝对账单硬上限"
+    },
+    "PROVIDER_PARAMETERS_CONFIGURED": {
+      "status": "FAIL",
+      "evidence": "显式 Pilot 配置；未创建 Provider"
+    }
+  },
+  "blockers": [
+    "TOKEN_BUDGET_ENFORCED",
+    "COST_LIMIT_CONFIGURED",
+    "CI_REGRESSION_PASSED",
+    "PROVIDER_PARAMETERS_CONFIGURED"
+  ],
+  "authorized": false,
+  "paid_requests_sent": 0,
+  "billed_cost_guaranteed": false
+}

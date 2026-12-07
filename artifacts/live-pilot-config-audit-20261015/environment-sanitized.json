@@ -1,0 +1,32 @@
+{
+  "python": "3.12.7",
+  "python_path": "/opt/anaconda3/bin/python",
+  "docker_cli_present": true,
+  "dotenv_present": true,
+  "dotenv": {
+    "MINICODE_LLM_ENABLED": "true",
+    "MINICODE_LLM_PROVIDER": "cc-vibe",
+    "MINICODE_LLM_BASE_URL": "https://cc-vibe.com",
+    "MINICODE_LLM_MODEL": "claude-opus-5",
+    "MINICODE_LLM_TIMEOUT_SECONDS": "60",
+    "MINICODE_LLM_MAX_RETRIES": "2",
+    "MINICODE_LLM_MAX_TOKENS": "2048",
+    "MINICODE_LLM_FALLBACK": "rule_based"
+  },
+  "environment": {},
+  "dotenv_api_key_present": true,
+  "environment_api_key_present": false,
+  "effective": {
+    "enabled": true,
+    "provider": "cc_vibe",
+    "model": "claude-opus-5",
+    "MINICODE_LLM_BASE_URL": "https://cc-vibe.com",
+    "max_tokens": 2048,
+    "max_retries": 2,
+    "timeout_seconds": 60.0,
+    "fallback": "rule_based",
+    "api_key_present": true
+  },
+  "sandbox_image_id": "sha256:bfaf70af89b2569b3fe3e207d1cbab7ac1e440bd5d34b1a4e53da38fdb4ccfc2",
+  "sandbox_image_inspect_exit_code": 0
+}
